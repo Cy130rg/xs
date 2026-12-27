@@ -1,5 +1,10 @@
 # Worker Drop-Folder Format
 
+With this format you can add another AI tool: write its sessions into a folder
+as below, and add that folder to `sources` in the [settings](settings.md). These
+sessions stay out of normal searches; `-W` searches them. `xs` reads the files
+and never runs anyone's code.
+
 A worker running inside a container writes its transcript to a drop folder on
 the host, and `xs` collects it later. Everything in the drop folder is
 untrusted: `xs` validates every path, enforces size limits, ignores links and

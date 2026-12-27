@@ -89,8 +89,11 @@ func judge(ctx context.Context, dataDir string, cwds []string, unplaced bool, ma
 			return true, nil
 		}
 		for _, cand := range cands {
-			if slices.ContainsFunc(kept, func(e string) bool { return isAtOrBelow(cand, e) }) {
-				return true, nil
+			for _, e := range kept {
+				below, err := rooms.Below(cand, e)
+				if err != nil || below {
+					return true, nil
+				}
 			}
 			if m, err := findMarker(cand, names, lstat); err != nil || m != "" {
 				return true, nil
@@ -129,20 +132,23 @@ func marked(cwds, markers []string, lstat statFunc) ([]string, error) {
 			continue
 		}
 		out = append(out, dirs...)
-		if !slices.ContainsFunc(dirs, func(m string) bool { return isAtOrBelow(written, m) }) {
+		atOrBelow := false
+		for _, m := range dirs {
+			below, err := rooms.Below(written, m)
+			if err != nil {
+				return nil, fmt.Errorf("leaveout marked %s: %w", cwd, err)
+			}
+			if below {
+				atOrBelow = true
+				break
+			}
+		}
+		if !atOrBelow {
 			out = append(out, written)
 		}
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
-}
-
-func isAtOrBelow(path, ancestor string) bool {
-	sep := string(filepath.Separator)
-	if path == ancestor || (ancestor == sep && strings.HasPrefix(path, sep)) {
-		return true
-	}
-	return strings.HasPrefix(path, ancestor+sep)
 }
 
 func findMarker(start string, markers []string, lstat statFunc) (string, error) {

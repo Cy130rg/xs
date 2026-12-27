@@ -33,6 +33,7 @@ type Filter struct {
 	Role      core.Role
 	Tool      string
 	Session   string
+	rooms     []string
 }
 
 func invalidWhen(s string) error {
@@ -122,16 +123,8 @@ func (f Filter) WithRoom(ctx context.Context, db *index.DB, dataDir, cwd string,
 	if f.AllRooms {
 		return f, nil
 	}
-	if f.Room == "" {
-		if f.Workers {
-			f.AllRooms = true
-			return f, nil
-		}
-		room, err := rooms.Resolve(cwd, rules)
-		if err != nil {
-			return Filter{}, fmt.Errorf("search filter with folder: %w", err)
-		}
-		f.Room = room
+	if f.Room == "" && f.Workers {
+		f.AllRooms = true
 		return f, nil
 	}
 	if db == nil || db.SQL() == nil {
@@ -141,6 +134,15 @@ func (f Filter) WithRoom(ctx context.Context, db *index.DB, dataDir, cwd string,
 	if err != nil {
 		return Filter{}, err
 	}
+	if f.Room == "" {
+		room, err := rooms.Resolve(cwd, rules)
+		if err != nil {
+			return Filter{}, fmt.Errorf("search filter with folder: %w", err)
+		}
+		f.Room = room
+		f.rooms = matchingRooms(known, f.Room, f.RoomBelow)
+		return f, nil
+	}
 	if r := f.Room; r == "." || r == ".." || strings.HasPrefix(r, "/") || strings.HasPrefix(r, "./") || strings.HasPrefix(r, "../") || strings.HasSuffix(r, "/") {
 		cleaned := filepath.Clean(r)
 		if !filepath.IsAbs(cleaned) {
@@ -149,20 +151,24 @@ func (f Filter) WithRoom(ctx context.Context, db *index.DB, dataDir, cwd string,
 			}
 			cleaned = filepath.Join(cwd, cleaned)
 		}
-		if slices.Contains(known, cleaned) {
+		if slices.ContainsFunc(known, func(k string) bool {
+			ok, err := rooms.Same(k, cleaned)
+			return err == nil && ok
+		}) {
 			f.Room = cleaned
-			f.RoomBelow = true
-			return f, nil
+		} else {
+			resolved, err := rooms.Resolve(cleaned, rules)
+			if err != nil {
+				return Filter{}, fmt.Errorf("search filter with folder: %w", err)
+			}
+			f.Room = resolved
 		}
-		resolved, err := rooms.Resolve(cleaned, rules)
-		if err != nil {
-			return Filter{}, fmt.Errorf("search filter with folder: %w", err)
-		}
-		f.Room = resolved
 		f.RoomBelow = true
+		f.rooms = matchingRooms(known, f.Room, true)
 		return f, nil
 	}
 
+	allKnown := slices.Clone(known)
 	j, err := newJudge(ctx, db, dataDir, markers)
 	if err != nil {
 		return Filter{}, err
@@ -198,8 +204,12 @@ func (f Filter) WithRoom(ctx context.Context, db *index.DB, dataDir, cwd string,
 			known = slices.DeleteFunc(known, func(r string) bool { return slices.Contains(rejected, r) })
 			continue
 		}
+		if match == "" && allSameFolder(sugs) && isPlainMatch(f.Room, sugs[0]) {
+			match = sugs[0]
+		}
 		if match != "" {
 			f.Room = match
+			f.rooms = matchingRooms(allKnown, f.Room, f.RoomBelow)
 			return f, nil
 		}
 		return Filter{}, fmt.Errorf("%q is not the name of one folder; did you mean %s", f.Room, formatSuggestions(sugs))
@@ -293,14 +303,31 @@ func buildWhere(ctx context.Context, db *index.DB, f Filter, forTurns bool) (str
 	conds := []string{`s.worker = ?`}
 	args := []any{boolInt(f.Workers)}
 	if !f.AllRooms {
+		all := false
 		if f.RoomBelow {
-			if base, prefix, all := roomPrefix(f.Room); !all {
-				conds = append(conds, `(s.room = ? OR substr(s.room, 1, length(?)) = ?)`)
-				args = append(args, base, prefix, prefix)
+			_, _, all = roomPrefix(f.Room)
+		}
+		if !all {
+			switch len(f.rooms) {
+			case 0:
+				if f.RoomBelow {
+					base, prefix, _ := roomPrefix(f.Room)
+					conds = append(conds, `(s.room = ? OR substr(s.room, 1, length(?)) = ?)`)
+					args = append(args, base, prefix, prefix)
+				} else {
+					conds = append(conds, `s.room = ?`)
+					args = append(args, f.Room)
+				}
+			case 1:
+				conds = append(conds, `s.room = ?`)
+				args = append(args, f.rooms[0])
+			default:
+				ph := strings.TrimSuffix(strings.Repeat("?,", len(f.rooms)), ",")
+				conds = append(conds, `s.room IN (`+ph+`)`)
+				for _, r := range f.rooms {
+					args = append(args, r)
+				}
 			}
-		} else {
-			conds = append(conds, `s.room = ?`)
-			args = append(args, f.Room)
 		}
 	}
 	if f.Engine != "" {
@@ -381,13 +408,54 @@ func (f Filter) matchesRoom(room string) bool {
 		return true
 	}
 	if f.RoomBelow {
-		base, prefix, all := roomPrefix(f.Room)
-		if all {
+		if _, _, all := roomPrefix(f.Room); all {
 			return true
 		}
+	}
+	if len(f.rooms) > 0 {
+		return slices.Contains(f.rooms, room)
+	}
+	if f.RoomBelow {
+		base, prefix, _ := roomPrefix(f.Room)
 		return room == base || strings.HasPrefix(room, prefix)
 	}
 	return room == f.Room
+}
+
+func matchingRooms(known []string, target string, below bool) []string {
+	out := []string{target}
+	for _, k := range known {
+		var ok bool
+		var err error
+		if below {
+			ok, err = rooms.Below(k, target)
+		} else {
+			ok, err = rooms.Same(k, target)
+		}
+		if err == nil && ok {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func allSameFolder(paths []string) bool {
+	if len(paths) < 2 {
+		return false
+	}
+	for _, p := range paths[1:] {
+		ok, err := rooms.Same(paths[0], p)
+		if err != nil || !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func isPlainMatch(query, cand string) bool {
+	m, _, err := rooms.Match(query, []string{cand})
+	return err == nil && m == cand
 }
 
 func boolInt(b bool) int {

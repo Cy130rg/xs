@@ -165,7 +165,7 @@ func findHit(ctx context.Context, db *index.DB, match string, turnID int64) (cor
 
 func findElsewhere(ctx context.Context, db *index.DB, match string, f Filter, j *judge) (int, error) {
 	all := f
-	all.Room, all.RoomBelow, all.AllRooms = "", false, true
+	all.Room, all.RoomBelow, all.AllRooms, all.rooms = "", false, true, nil
 	where, args, err := turnWhere(ctx, db, all)
 	if err != nil {
 		return 0, err

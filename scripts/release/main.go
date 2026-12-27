@@ -32,6 +32,7 @@ type target struct {
 type archiveEntry struct {
 	name string
 	mode int64
+	dir  bool
 	data []byte
 }
 
@@ -44,6 +45,7 @@ var (
 	releaseTargets = []target{
 		{goos: "linux", goarch: "amd64"},
 		{goos: "linux", goarch: "arm64"},
+		{goos: "darwin", goarch: "arm64"},
 	}
 	releaseDocPages = []string{
 		"docs/guide.md",
@@ -126,13 +128,25 @@ func buildRelease(ctx context.Context, srcDir, version, outDir string) ([]sumRec
 	if err != nil {
 		return nil, fmt.Errorf("read README.md: %w", err)
 	}
-	var pageEntries []archiveEntry
-	for _, page := range slices.Concat(releaseDocPages, releaseLicences) {
+	var docEntries []archiveEntry
+	for _, page := range releaseDocPages {
 		data, err := readRegularFile(srcDir, page)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", page, err)
 		}
-		pageEntries = append(pageEntries, archiveEntry{
+		docEntries = append(docEntries, archiveEntry{
+			name: page,
+			mode: 0o644,
+			data: data,
+		})
+	}
+	var licenceEntries []archiveEntry
+	for _, page := range releaseLicences {
+		data, err := readRegularFile(srcDir, page)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", page, err)
+		}
+		licenceEntries = append(licenceEntries, archiveEntry{
 			name: page,
 			mode: 0o644,
 			data: data,
@@ -145,9 +159,10 @@ func buildRelease(ctx context.Context, srcDir, version, outDir string) ([]sumRec
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	records := make([]sumRecord, 0, len(releaseTargets))
+	records := make([]sumRecord, 0, len(releaseTargets)+2)
+	var debRecords []sumRecord
 	for _, tgt := range releaseTargets {
-		binName := "xs-" + tgt.goarch
+		binName := "xs-" + tgt.goos + "-" + tgt.goarch
 		binPath := filepath.Join(tmpDir, binName)
 		if err := buildBinary(ctx, srcDir, tgt, version, binPath); err != nil {
 			return nil, err
@@ -162,7 +177,8 @@ func buildRelease(ctx context.Context, srcDir, version, outDir string) ([]sumRec
 			{name: "install.sh", mode: 0o755, data: installScript},
 			{name: "README.md", mode: 0o644, data: readme},
 		}
-		entries = append(entries, pageEntries...)
+		entries = append(entries, docEntries...)
+		entries = append(entries, licenceEntries...)
 
 		archiveName := fmt.Sprintf("xs-%s-%s-%s.tar.gz", version, tgt.goos, tgt.goarch)
 		archivePath := filepath.Join(outDir, archiveName)
@@ -171,7 +187,25 @@ func buildRelease(ctx context.Context, srcDir, version, outDir string) ([]sumRec
 			return nil, fmt.Errorf("write archive %s: %w", archiveName, err)
 		}
 		records = append(records, sumRecord{sumHex: sumHex, name: archiveName})
+
+		if tgt.goos == "linux" {
+			debName := debFileName(version, tgt.goarch)
+			debPath := filepath.Join(outDir, debName)
+			debSum, err := writeDeb(debPath, debInputs{
+				version:  version,
+				arch:     tgt.goarch,
+				binary:   binBytes,
+				readme:   readme,
+				docs:     docEntries,
+				licences: licenceEntries,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("write deb %s: %w", debName, err)
+			}
+			debRecords = append(debRecords, sumRecord{sumHex: debSum, name: debName})
+		}
 	}
+	records = append(records, debRecords...)
 
 	sumsPath := filepath.Join(outDir, "SHA256SUMS")
 	err = fsx.WriteAtomic(sumsPath, func(w io.Writer) error {
@@ -324,53 +358,61 @@ func replaceEnv(base []string, overrides map[string]string) []string {
 	return out
 }
 
-func writeArchive(path string, entries []archiveEntry) (string, error) {
-	hasher := sha256.New()
-	err := fsx.WriteAtomic(path, func(w io.Writer) error {
-		hasher.Reset()
-		mw := io.MultiWriter(w, hasher)
+func writeTarGz(w io.Writer, entries []archiveEntry) error {
+	gw := gzip.NewWriter(w)
+	gw.Name = ""
+	gw.Comment = ""
+	gw.Extra = nil
+	gw.ModTime = time.Time{}
+	gw.OS = 255
 
-		gw := gzip.NewWriter(mw)
-		gw.Name = ""
-		gw.Comment = ""
-		gw.Extra = nil
-		gw.ModTime = time.Time{}
-		gw.OS = 255
-
-		tw := tar.NewWriter(gw)
-		epoch := time.Unix(0, 0).UTC()
-		for _, e := range entries {
-			hdr := &tar.Header{
-				Typeflag: tar.TypeReg,
-				Name:     e.name,
-				Size:     int64(len(e.data)),
-				Mode:     e.mode,
-				ModTime:  epoch,
-				Uid:      0,
-				Gid:      0,
-				Uname:    "",
-				Gname:    "",
-				Format:   tar.FormatUSTAR,
-			}
-			if err := tw.WriteHeader(hdr); err != nil {
-				_ = tw.Close()
-				_ = gw.Close()
-				return fmt.Errorf("tar header %s: %w", e.name, err)
-			}
+	tw := tar.NewWriter(gw)
+	epoch := time.Unix(0, 0).UTC()
+	for _, e := range entries {
+		hdr := &tar.Header{
+			Typeflag: tar.TypeReg,
+			Name:     e.name,
+			Size:     int64(len(e.data)),
+			Mode:     e.mode,
+			ModTime:  epoch,
+			Uid:      0,
+			Gid:      0,
+			Uname:    "",
+			Gname:    "",
+			Format:   tar.FormatUSTAR,
+		}
+		if e.dir {
+			hdr.Typeflag = tar.TypeDir
+			hdr.Size = 0
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			_ = tw.Close()
+			_ = gw.Close()
+			return fmt.Errorf("tar header %s: %w", e.name, err)
+		}
+		if !e.dir {
 			if _, err := tw.Write(e.data); err != nil {
 				_ = tw.Close()
 				_ = gw.Close()
 				return fmt.Errorf("tar write %s: %w", e.name, err)
 			}
 		}
-		if err := tw.Close(); err != nil {
-			_ = gw.Close()
-			return fmt.Errorf("close tar: %w", err)
-		}
-		if err := gw.Close(); err != nil {
-			return fmt.Errorf("close gzip: %w", err)
-		}
-		return nil
+	}
+	if err := tw.Close(); err != nil {
+		_ = gw.Close()
+		return fmt.Errorf("close tar: %w", err)
+	}
+	if err := gw.Close(); err != nil {
+		return fmt.Errorf("close gzip: %w", err)
+	}
+	return nil
+}
+
+func writeArchive(path string, entries []archiveEntry) (string, error) {
+	hasher := sha256.New()
+	err := fsx.WriteAtomic(path, func(w io.Writer) error {
+		hasher.Reset()
+		return writeTarGz(io.MultiWriter(w, hasher), entries)
 	})
 	if err != nil {
 		return "", err

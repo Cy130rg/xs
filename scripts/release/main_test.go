@@ -5,6 +5,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"debug/macho"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -260,8 +265,11 @@ func TestReproducibleRelease(t *testing.T) {
 
 	wantFiles := []string{
 		"SHA256SUMS",
+		"xs-v0.1.0-darwin-arm64.tar.gz",
 		"xs-v0.1.0-linux-amd64.tar.gz",
 		"xs-v0.1.0-linux-arm64.tar.gz",
+		"xs_0.1.0_amd64.deb",
+		"xs_0.1.0_arm64.deb",
 	}
 	got1 := listDirNames(t, out1)
 	got2 := listDirNames(t, out2)
@@ -270,6 +278,36 @@ func TestReproducibleRelease(t *testing.T) {
 	}
 	if !slices.Equal(got2, wantFiles) {
 		t.Fatalf("out2 files = %v, want %v", got2, wantFiles)
+	}
+
+	sumsBytes, err := os.ReadFile(filepath.Join(out1, "SHA256SUMS"))
+	if err != nil {
+		t.Fatalf("read out1/SHA256SUMS: %v", err)
+	}
+	sumsLines := strings.Split(strings.TrimSuffix(string(sumsBytes), "\n"), "\n")
+	if len(sumsLines) != 5 {
+		t.Fatalf("SHA256SUMS has %d lines, want 5:\n%s", len(sumsLines), string(sumsBytes))
+	}
+	wantArtifacts := []string{
+		"xs-v0.1.0-linux-amd64.tar.gz",
+		"xs-v0.1.0-linux-arm64.tar.gz",
+		"xs-v0.1.0-darwin-arm64.tar.gz",
+		"xs_0.1.0_amd64.deb",
+		"xs_0.1.0_arm64.deb",
+	}
+	for i, line := range sumsLines {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[1] != wantArtifacts[i] || len(fields[0]) != 64 {
+			t.Fatalf("SHA256SUMS line %d = %q, want 64-hex hash and %q", i, line, wantArtifacts[i])
+		}
+		data, err := os.ReadFile(filepath.Join(out1, wantArtifacts[i]))
+		if err != nil {
+			t.Fatalf("read out1/%s: %v", wantArtifacts[i], err)
+		}
+		sum := sha256.Sum256(data)
+		if gotSum := hex.EncodeToString(sum[:]); fields[0] != gotSum {
+			t.Fatalf("SHA256SUMS %s = %s, want %s", wantArtifacts[i], fields[0], gotSum)
+		}
 	}
 
 	for _, name := range wantFiles {
@@ -577,12 +615,66 @@ func TestArchiveMetadataAndBinary(t *testing.T) {
 		{name: "NOTICE", mode: 0o644},
 		{name: "THIRD_PARTY_LICENSES", mode: 0o644},
 	}
-	for _, arch := range []string{"amd64", "arm64"} {
-		archivePath := filepath.Join(outDir, "xs-v0.1.0-linux-"+arch+".tar.gz")
+	for _, tgt := range releaseTargets {
+		archivePath := filepath.Join(outDir, fmt.Sprintf("xs-v0.1.0-%s-%s.tar.gz", tgt.goos, tgt.goarch))
 		checkArchiveMetadata(t, archivePath, wantEntries)
 	}
 
 	archiveFiles := readArchiveFiles(t, filepath.Join(outDir, "xs-v0.1.0-linux-amd64.tar.gz"))
+
+	t.Run("darwin_macho_and_signature", func(t *testing.T) {
+		darwinFiles := readArchiveFiles(t, filepath.Join(outDir, "xs-v0.1.0-darwin-arm64.tar.gz"))
+		binData, ok := darwinFiles["xs"]
+		if !ok {
+			t.Fatal("darwin archive missing xs binary")
+		}
+		mf, err := macho.NewFile(bytes.NewReader(binData))
+		if err != nil {
+			t.Fatalf("parse darwin xs as Mach-O: %v", err)
+		}
+		defer func() { _ = mf.Close() }()
+		if mf.Cpu != macho.CpuArm64 {
+			t.Fatalf("darwin xs Cpu = %v, want %v", mf.Cpu, macho.CpuArm64)
+		}
+		if mf.Type != macho.TypeExec {
+			t.Fatalf("darwin xs Type = %v, want %v", mf.Type, macho.TypeExec)
+		}
+		foundSig := false
+		for _, load := range mf.Loads {
+			raw := load.Raw()
+			if len(raw) >= 4 && macho.LoadCmd(mf.ByteOrder.Uint32(raw[:4])) == 0x1d {
+				foundSig = true
+				break
+			}
+		}
+		if !foundSig {
+			t.Fatal("darwin xs Mach-O binary has no LC_CODE_SIGNATURE (0x1d) load command")
+		}
+	})
+
+	t.Run("install_script_same_and_clean", func(t *testing.T) {
+		wantScript, err := os.ReadFile(filepath.Join(root, "scripts", "release", "install.sh"))
+		if err != nil {
+			t.Fatalf("read repo install.sh: %v", err)
+		}
+		lower := strings.ToLower(string(wantScript))
+		for _, forbidden := range []string{"quarantine", "xattr"} {
+			if strings.Contains(lower, forbidden) {
+				t.Fatalf("install.sh contains forbidden word %q", forbidden)
+			}
+		}
+		for _, tgt := range releaseTargets {
+			name := fmt.Sprintf("xs-v0.1.0-%s-%s.tar.gz", tgt.goos, tgt.goarch)
+			files := readArchiveFiles(t, filepath.Join(outDir, name))
+			gotScript, ok := files["install.sh"]
+			if !ok {
+				t.Fatalf("%s missing install.sh", name)
+			}
+			if !bytes.Equal(gotScript, wantScript) {
+				t.Fatalf("%s install.sh differs from repo scripts/release/install.sh", name)
+			}
+		}
+	})
 	for _, page := range releaseDocPages {
 		wantBytes, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(page)))
 		if err != nil {
@@ -738,14 +830,20 @@ func TestSignatureAndChecksums(t *testing.T) {
 		t.Fatalf("ssh-keygen sign failed: %v: %s", err, stderr)
 	}
 
-	// Valid signature and archives must pass.
-	for _, archive := range []string{"xs-v0.1.0-linux-amd64.tar.gz", "xs-v0.1.0-linux-arm64.tar.gz"} {
-		stdout, stderr, err := runCmd(t, outDir, nil, "sh", "-c", verifyCmdFor(archive))
+	// Valid signature and release artifacts must pass.
+	for _, artifact := range []string{
+		"xs-v0.1.0-linux-amd64.tar.gz",
+		"xs-v0.1.0-linux-arm64.tar.gz",
+		"xs-v0.1.0-darwin-arm64.tar.gz",
+		"xs_0.1.0_amd64.deb",
+		"xs_0.1.0_arm64.deb",
+	} {
+		stdout, stderr, err := runCmd(t, outDir, nil, "sh", "-c", verifyCmdFor(artifact))
 		if err != nil {
-			t.Fatalf("verify command failed on valid release (%s): %v\nstdout: %s\nstderr: %s", archive, err, stdout, stderr)
+			t.Fatalf("verify command failed on valid release (%s): %v\nstdout: %s\nstderr: %s", artifact, err, stdout, stderr)
 		}
-		if got, want := lastLine(stdout), archive+": OK"; got != want {
-			t.Fatalf("last stdout line for %s = %q, want %q", archive, got, want)
+		if got, want := lastLine(stdout), artifact+": OK"; got != want {
+			t.Fatalf("last stdout line for %s = %q, want %q", artifact, got, want)
 		}
 	}
 
@@ -1444,4 +1542,433 @@ func TestInstallRefusals(t *testing.T) {
 			t.Fatalf("expected root refusal message for --use, got: %q", stderr)
 		}
 	})
+}
+
+type darwinStandInOpts struct {
+	arch       string
+	hasSysctl  bool
+	sysctlOut  string
+	sysctlExit int
+	mvMode     string // "h_works", "h_refused", "h_noop"
+	unameLog   string
+}
+
+func makeDarwinStandIns(t *testing.T, opts darwinStandInOpts) string {
+	t.Helper()
+	realMV, err := exec.LookPath("mv")
+	if err != nil {
+		t.Fatalf("locate real mv: %v", err)
+	}
+	dir := t.TempDir()
+
+	idScript := "#!/bin/sh\nif [ \"${1:-}\" = \"-u\" ]; then\n  printf '1000\\n'\n  exit 0\nfi\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "id"), []byte(idScript), 0o755); err != nil {
+		t.Fatalf("write fake id: %v", err)
+	}
+
+	arch := opts.arch
+	if arch == "" {
+		arch = "arm64"
+	}
+	logLine := ""
+	if opts.unameLog != "" {
+		logLine = fmt.Sprintf("printf '%%s\\n' \"$1\" >> '%s'\n", strings.ReplaceAll(opts.unameLog, "'", "'\\''"))
+	}
+	unameScript := fmt.Sprintf(`#!/bin/sh
+if [ "$#" -ne 1 ]; then
+	exit 1
+fi
+%scase "$1" in
+	-s) printf 'Darwin\n' ;;
+	-m) printf '%%s\n' '%s' ;;
+	*) exit 1 ;;
+esac
+`, logLine, strings.ReplaceAll(arch, "'", "'\\''"))
+	if err := os.WriteFile(filepath.Join(dir, "uname"), []byte(unameScript), 0o755); err != nil {
+		t.Fatalf("write fake uname: %v", err)
+	}
+
+	if opts.hasSysctl {
+		printLine := ""
+		if opts.sysctlOut != "" {
+			printLine = fmt.Sprintf("printf '%%s\\n' '%s'\n", strings.ReplaceAll(opts.sysctlOut, "'", "'\\''"))
+		}
+		sysctlScript := fmt.Sprintf(`#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = "-n" ] && [ "$2" = "hw.optional.arm64" ]; then
+	%sexit %d
+fi
+exit 1
+`, printLine, opts.sysctlExit)
+		if err := os.WriteFile(filepath.Join(dir, "sysctl"), []byte(sysctlScript), 0o755); err != nil {
+			t.Fatalf("write fake sysctl: %v", err)
+		}
+	}
+
+	mvMode := opts.mvMode
+	if mvMode == "" {
+		mvMode = "h_works"
+	}
+	mvScript := fmt.Sprintf(`#!/bin/sh
+real_mv='%s'
+mode='%s'
+has_h=0
+n=$#
+i=0
+parsing=1
+while [ "$i" -lt "$n" ]; do
+	arg=$1
+	shift
+	i=$((i + 1))
+	if [ "$parsing" -eq 1 ]; then
+		case "$arg" in
+			--)
+				parsing=0
+				set -- "$@" --
+				continue
+				;;
+			-)
+				parsing=0
+				set -- "$@" -
+				continue
+				;;
+			-*)
+				rest=${arg#-}
+				kept="-"
+				while [ -n "$rest" ]; do
+					ch=${rest%%"${rest#?}"}
+					rest=${rest#?}
+					case "$ch" in
+						T)
+							printf 'mv: illegal option -- T\n' >&2
+							exit 64
+							;;
+						h)
+							has_h=1
+							;;
+						*)
+							kept="$kept$ch"
+							;;
+					esac
+				done
+				if [ "$kept" != "-" ]; then
+					set -- "$@" "$kept"
+				fi
+				continue
+				;;
+			*)
+				parsing=0
+				;;
+		esac
+	fi
+	set -- "$@" "$arg"
+done
+if [ "$has_h" -eq 1 ]; then
+	case "$mode" in
+		h_works) exec "$real_mv" -T "$@" ;;
+		h_refused)
+			printf 'mv: illegal option -- h\n' >&2
+			exit 64
+			;;
+		h_noop) exit 0 ;;
+		*)
+			printf 'fake mv: unknown mode %%s\n' "$mode" >&2
+			exit 2
+			;;
+	esac
+fi
+exec "$real_mv" "$@"
+`, strings.ReplaceAll(realMV, "'", "'\\''"), strings.ReplaceAll(mvMode, "'", "'\\''"))
+	if err := os.WriteFile(filepath.Join(dir, "mv"), []byte(mvScript), 0o755); err != nil {
+		t.Fatalf("write fake mv: %v", err)
+	}
+	return dir
+}
+
+func assertNoTempArtifacts(t *testing.T, root string) {
+	t.Helper()
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == root {
+			return nil
+		}
+		base := d.Name()
+		if strings.HasPrefix(base, ".") || strings.Contains(base, ".tmp-") || strings.Contains(base, "-tmp-") {
+			t.Errorf("leftover temporary artifact: %s", p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+}
+
+func countUnameFlag(t *testing.T, logPath, flag string) int {
+	t.Helper()
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0
+		}
+		t.Fatalf("read uname log %s: %v", logPath, err)
+	}
+	count := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == flag {
+			count++
+		}
+	}
+	return count
+}
+
+func buildExtractedPair(t *testing.T) (string, string) {
+	t.Helper()
+	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
+		t.Fatalf("unsupported host platform %s/%s for executing linux release binary", runtime.GOOS, runtime.GOARCH)
+	}
+	root := repoRoot(t)
+	rel1 := filepath.Join(t.TempDir(), "rel1")
+	rel2 := filepath.Join(t.TempDir(), "rel2")
+	if _, err := buildRelease(context.Background(), root, "v0.1.0", rel1); err != nil {
+		t.Fatalf("buildRelease v0.1.0: %v", err)
+	}
+	if _, err := buildRelease(context.Background(), root, "v0.2.0", rel2); err != nil {
+		t.Fatalf("buildRelease v0.2.0: %v", err)
+	}
+	ext1 := t.TempDir()
+	ext2 := t.TempDir()
+	extractArchive(t, filepath.Join(rel1, "xs-v0.1.0-linux-"+runtime.GOARCH+".tar.gz"), ext1)
+	extractArchive(t, filepath.Join(rel2, "xs-v0.2.0-linux-"+runtime.GOARCH+".tar.gz"), ext2)
+	return ext1, ext2
+}
+
+func TestInstallDarwinStandIns(t *testing.T) {
+	ext1, ext2 := buildExtractedPair(t)
+
+	for _, mvMode := range []string{"h_works", "h_refused"} {
+		t.Run("mv_"+mvMode, func(t *testing.T) {
+			home := t.TempDir()
+			unameLog := filepath.Join(t.TempDir(), "uname.log")
+			fakeDir := makeDarwinStandIns(t, darwinStandInOpts{
+				arch:     "arm64",
+				mvMode:   mvMode,
+				unameLog: unameLog,
+			})
+			env := buildReleaseEnv(home, fakeDir)
+
+			localDir := filepath.Join(home, ".local")
+			binXS := filepath.Join(localDir, "bin", "xs")
+			currentLink := filepath.Join(localDir, "lib", "xs", "current")
+			docsLink := filepath.Join(localDir, "lib", "xs", "docs")
+
+			checkState := func(wantVer string) {
+				t.Helper()
+				curTarget, err := os.Readlink(currentLink)
+				if err != nil {
+					t.Fatalf("readlink current: %v", err)
+				}
+				if curTarget != wantVer {
+					t.Fatalf("current symlink = %q, want %q", curTarget, wantVer)
+				}
+				docsTarget, err := os.Readlink(docsLink)
+				if err != nil {
+					t.Fatalf("readlink docs: %v", err)
+				}
+				if docsTarget != "current/docs" {
+					t.Fatalf("docs symlink = %q, want %q", docsTarget, "current/docs")
+				}
+				binTarget, err := os.Readlink(binXS)
+				if err != nil {
+					t.Fatalf("readlink bin: %v", err)
+				}
+				if binTarget != "../lib/xs/current/xs" {
+					t.Fatalf("bin symlink = %q, want %q", binTarget, "../lib/xs/current/xs")
+				}
+				stdout, stderr, err := runCmd(t, "", env, binXS, "version")
+				if err != nil {
+					t.Fatalf("xs version failed: %v: %s", err, stderr)
+				}
+				if !strings.Contains(stdout, "xs "+wantVer+"\n") {
+					t.Fatalf("xs version = %q, want xs %s", stdout, wantVer)
+				}
+				assertNoTempArtifacts(t, localDir)
+			}
+
+			steps := []struct {
+				name    string
+				args    []string
+				wantVer string
+			}{
+				{name: "install_v0.1.0", args: []string{filepath.Join(ext1, "install.sh")}, wantVer: "v0.1.0"},
+				{name: "install_v0.2.0", args: []string{filepath.Join(ext2, "install.sh")}, wantVer: "v0.2.0"},
+				{name: "use_v0.1.0", args: []string{filepath.Join(currentLink, "install.sh"), "--use", "v0.1.0"}, wantVer: "v0.1.0"},
+			}
+			for _, step := range steps {
+				if err := os.Remove(unameLog); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("remove uname log: %v", err)
+				}
+				stdout, stderr, err := runCmd(t, "", env, "sh", step.args...)
+				if err != nil {
+					t.Fatalf("%s failed: %v\nstdout: %s\nstderr: %s", step.name, err, stdout, stderr)
+				}
+				checkState(step.wantVer)
+				if got := countUnameFlag(t, unameLog, "-s"); got != 1 {
+					t.Fatalf("%s called uname -s %d times, want 1", step.name, got)
+				}
+			}
+		})
+	}
+}
+
+func TestInstallDarwinMvHNoop(t *testing.T) {
+	ext1, ext2 := buildExtractedPair(t)
+
+	assertExitOneNamesCurrent := func(t *testing.T, home string, err error, stderr string) {
+		t.Helper()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+			t.Fatalf("expected exit code 1, got err=%v stderr=%q", err, stderr)
+		}
+		if !strings.Contains(stderr, "current") {
+			t.Fatalf("expected stderr to name current link, got: %q", stderr)
+		}
+		libDir := filepath.Join(home, ".local", "lib", "xs")
+		for _, name := range listDirNames(t, libDir) {
+			if strings.HasPrefix(name, ".") || strings.Contains(name, "-tmp-") || strings.Contains(name, ".tmp-") {
+				t.Fatalf("leftover temporary entry in %s: %s", libDir, name)
+			}
+		}
+	}
+
+	t.Run("first_install", func(t *testing.T) {
+		home := t.TempDir()
+		env := buildReleaseEnv(home, makeDarwinStandIns(t, darwinStandInOpts{
+			arch:   "arm64",
+			mvMode: "h_noop",
+		}))
+		_, stderr, err := runCmd(t, "", env, "sh", filepath.Join(ext1, "install.sh"))
+		assertExitOneNamesCurrent(t, home, err, stderr)
+	})
+
+	t.Run("upgrade", func(t *testing.T) {
+		home := t.TempDir()
+		okEnv := buildReleaseEnv(home, makeDarwinStandIns(t, darwinStandInOpts{
+			arch:   "arm64",
+			mvMode: "h_works",
+		}))
+		if _, stderr, err := runCmd(t, "", okEnv, "sh", filepath.Join(ext1, "install.sh")); err != nil {
+			t.Fatalf("initial install failed: %v: %s", err, stderr)
+		}
+		noopEnv := buildReleaseEnv(home, makeDarwinStandIns(t, darwinStandInOpts{
+			arch:   "arm64",
+			mvMode: "h_noop",
+		}))
+		_, stderr, err := runCmd(t, "", noopEnv, "sh", filepath.Join(ext2, "install.sh"))
+		assertExitOneNamesCurrent(t, home, err, stderr)
+	})
+
+	t.Run("use_same_version", func(t *testing.T) {
+		home := t.TempDir()
+		okEnv := buildReleaseEnv(home, makeDarwinStandIns(t, darwinStandInOpts{
+			arch:   "arm64",
+			mvMode: "h_works",
+		}))
+		if _, stderr, err := runCmd(t, "", okEnv, "sh", filepath.Join(ext1, "install.sh")); err != nil {
+			t.Fatalf("initial install failed: %v: %s", err, stderr)
+		}
+		noopEnv := buildReleaseEnv(home, makeDarwinStandIns(t, darwinStandInOpts{
+			arch:   "arm64",
+			mvMode: "h_noop",
+		}))
+		currentScript := filepath.Join(home, ".local", "lib", "xs", "current", "install.sh")
+		_, stderr, err := runCmd(t, "", noopEnv, "sh", currentScript, "--use", "v0.1.0")
+		assertExitOneNamesCurrent(t, home, err, stderr)
+	})
+}
+
+func TestInstallDarwinArchCheck(t *testing.T) {
+	ext1, _ := buildExtractedPair(t)
+	installScript := filepath.Join(ext1, "install.sh")
+	wantMsg := "This download is for Macs with Apple silicon (M1 or later); on an Intel Mac you can build xs from the source (not tested), see the README."
+
+	refusalCases := []struct {
+		name string
+		opts darwinStandInOpts
+	}{
+		{
+			name: "x86_64_sysctl_0",
+			opts: darwinStandInOpts{arch: "x86_64", hasSysctl: true, sysctlOut: "0", sysctlExit: 0, mvMode: "h_works"},
+		},
+		{
+			name: "x86_64_sysctl_empty_exit0",
+			opts: darwinStandInOpts{arch: "x86_64", hasSysctl: true, sysctlOut: "", sysctlExit: 0, mvMode: "h_works"},
+		},
+		{
+			name: "x86_64_sysctl_empty_exit1",
+			opts: darwinStandInOpts{arch: "x86_64", hasSysctl: true, sysctlOut: "", sysctlExit: 1, mvMode: "h_works"},
+		},
+		{
+			name: "x86_64_no_sysctl",
+			opts: darwinStandInOpts{arch: "x86_64", hasSysctl: false, mvMode: "h_works"},
+		},
+	}
+
+	for _, tc := range refusalCases {
+		for _, mode := range []struct {
+			name string
+			args []string
+		}{
+			{name: "install", args: []string{installScript}},
+			{name: "use", args: []string{installScript, "--use", "v0.1.0"}},
+		} {
+			t.Run(tc.name+"_"+mode.name, func(t *testing.T) {
+				home := t.TempDir()
+				env := buildReleaseEnv(home, makeDarwinStandIns(t, tc.opts))
+				_, stderr, err := runCmd(t, "", env, "sh", mode.args...)
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+					t.Fatalf("expected exit code 1, got err=%v stderr=%q", err, stderr)
+				}
+				if !strings.Contains(stderr, wantMsg) {
+					t.Fatalf("stderr = %q, want sentence %q", stderr, wantMsg)
+				}
+				if entries := listDirNames(t, home); len(entries) != 0 {
+					t.Fatalf("expected empty home directory, got %v", entries)
+				}
+			})
+		}
+	}
+
+	allowCases := []struct {
+		name string
+		opts darwinStandInOpts
+	}{
+		{
+			name: "x86_64_sysctl_1",
+			opts: darwinStandInOpts{arch: "x86_64", hasSysctl: true, sysctlOut: "1", sysctlExit: 0, mvMode: "h_works"},
+		},
+		{
+			name: "arm64_no_sysctl",
+			opts: darwinStandInOpts{arch: "arm64", hasSysctl: false, mvMode: "h_works"},
+		},
+	}
+	for _, tc := range allowCases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			env := buildReleaseEnv(home, makeDarwinStandIns(t, tc.opts))
+			stdout, stderr, err := runCmd(t, "", env, "sh", installScript)
+			if err != nil {
+				t.Fatalf("install failed: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
+			}
+			binXS := filepath.Join(home, ".local", "bin", "xs")
+			verOut, verErr, err := runCmd(t, "", env, binXS, "version")
+			if err != nil {
+				t.Fatalf("xs version failed: %v: %s", err, verErr)
+			}
+			if !strings.Contains(verOut, "xs v0.1.0\n") {
+				t.Fatalf("xs version = %q, want xs v0.1.0", verOut)
+			}
+		})
+	}
 }

@@ -6,7 +6,23 @@ such a change, `go test ./scripts/release -run ThirdParty -update` writes
 `THIRD_PARTY_LICENSES` anew.
 
 This repository is a copy of the one we work in, so a pull request is brought
-over by hand.
+over by hand. This is a one-person project: I read everything, but I can't
+answer everything.
+
+## Porting It to Another System
+
+`xs` only works on Linux today. We're building the Mac version next, for Macs
+with Apple silicon.
+
+We don't plan a Windows version ourselves, but an AI coding tool can help you
+make one. Give it this repository and ask:
+
+> Make `xs` work on Windows. What is missing: file locking (`internal/lock`),
+> safe file opening (`internal/fsx` and `internal/source/worker`), files that
+> only the user can read, a Task Scheduler timer next to
+> `internal/timer/systemd.go`, and an installer. Follow `CONTRIBUTING.md`.
+
+We haven't tried this. If you get it working, please share it.
 
 ## Making a Change
 

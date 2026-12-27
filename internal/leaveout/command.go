@@ -110,9 +110,27 @@ func readmit(ctx context.Context, held *lock.Held, dataDir, dir string, markers 
 	}
 	var first, last []string
 	for _, e := range list {
-		if e == resolved {
+		same, err := rooms.Same(e, resolved)
+		if err != nil {
+			return fmt.Errorf("leaveout readmit: %w", err)
+		}
+		if same {
 			last = append(last, e)
-		} else if e == clean || rooms.ResolveLinks(e) == resolved {
+			continue
+		}
+		same, err = rooms.Same(e, clean)
+		if err != nil {
+			return fmt.Errorf("leaveout readmit: %w", err)
+		}
+		if same {
+			first = append(first, e)
+			continue
+		}
+		same, err = rooms.Same(rooms.ResolveLinks(e), resolved)
+		if err != nil {
+			return fmt.Errorf("leaveout readmit: %w", err)
+		}
+		if same {
 			first = append(first, e)
 		}
 	}

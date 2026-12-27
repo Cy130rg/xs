@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -389,6 +392,224 @@ func TestSetupOffersToTellAI(t *testing.T) {
 			t.Errorf("err = %q, want the file named", errOut)
 		}
 	})
+
+	prepAll := func(t *testing.T) (claude, agy, grok string) {
+		t.Helper()
+		claude, agy, grok = prep(t, true)
+		if err := os.MkdirAll(filepath.Join(filepath.Dir(grok), "sessions"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return claude, agy, grok
+	}
+	assertSymlink := func(t *testing.T, path string) {
+		t.Helper()
+		fi, err := os.Lstat(path)
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("%s: symlink is gone: %v, %v", path, fi, err)
+		}
+	}
+
+	t.Run("folder_in_each_position", func(t *testing.T) {
+		for badIdx, name := range []string{"first", "second", "third"} {
+			t.Run(name, func(t *testing.T) {
+				claude, agy, grok := prepAll(t)
+				files := []string{claude, agy, grok}
+				if err := os.Mkdir(files[badIdx], 0o700); err != nil {
+					t.Fatal(err)
+				}
+				out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitFail)
+				if !strings.Contains(errOut, files[badIdx]) {
+					t.Errorf("err = %q, want bad file %q named", errOut, files[badIdx])
+				}
+				if !strings.Contains(strings.ToLower(errOut), "directory") {
+					t.Errorf("err = %q, want directory reason", errOut)
+				}
+				prompt, _, asked := strings.Cut(out, "Type \"yes\" to add it: ")
+				if !asked {
+					t.Fatalf("did not ask to add to the other files:\n%s", out)
+				}
+				if strings.Contains(prompt, files[badIdx]) {
+					t.Errorf("prompt offered unreadable file %q:\n%s", files[badIdx], prompt)
+				}
+				if !strings.Contains(out, "A new session knows about xs from now on") {
+					t.Errorf("output missing final session line:\n%s", out)
+				}
+				for i, f := range files {
+					if i == badIdx {
+						continue
+					}
+					if got, want := read(t, f), tellYourAI+"\n"; got != want {
+						t.Errorf("good file %s = %q, want %q", f, got, want)
+					}
+				}
+
+				out2, errOut2 := run(t, "yes\nyes\n", tmfake.New(), ExitFail)
+				if !strings.Contains(errOut2, files[badIdx]) {
+					t.Errorf("second run err = %q, want bad file %q named", errOut2, files[badIdx])
+				}
+				if strings.Contains(out2, lead) {
+					t.Errorf("second run offered again:\n%s", out2)
+				}
+				for i, f := range files {
+					if i == badIdx {
+						continue
+					}
+					if got, want := read(t, f), tellYourAI+"\n"; got != want {
+						t.Errorf("second run good file %s = %q, want %q", f, got, want)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("unwritable_file", func(t *testing.T) {
+		t.Run("one_fails_others_get_text", func(t *testing.T) {
+			claude, agy, grok := prepAll(t)
+			if err := os.WriteFile(claude, []byte("Existing.\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			orig := appendInstructionFile
+			t.Cleanup(func() { appendInstructionFile = orig })
+			appendInstructionFile = func(path, text string) error {
+				if path == claude {
+					return errors.New("permission denied\x1b[31m\nfake")
+				}
+				return orig(path, text)
+			}
+			out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitFail)
+			wantErr := fmt.Sprintf("Couldn't add to %q: permission denied fake. Put the text there yourself.", claude)
+			if !strings.Contains(errOut, wantErr) {
+				t.Errorf("err = %q, want %q", errOut, wantErr)
+			}
+			if strings.Contains(out, "\x1b") || strings.Contains(errOut, "\x1b") {
+				t.Errorf("escape leaked: out=%q err=%q", out, errOut)
+			}
+			if got := read(t, claude); got != "Existing.\n" {
+				t.Errorf("CLAUDE.md = %q, want %q", got, "Existing.\n")
+			}
+			for _, f := range []string{agy, grok} {
+				if got, want := read(t, f), tellYourAI+"\n"; got != want {
+					t.Errorf("%s = %q, want %q", f, got, want)
+				}
+			}
+			if !strings.Contains(out, "A new session knows about xs from now on") {
+				t.Errorf("output missing final session line:\n%s", out)
+			}
+		})
+
+		t.Run("all_fail_no_last_line", func(t *testing.T) {
+			claude, agy, grok := prepAll(t)
+			orig := appendInstructionFile
+			t.Cleanup(func() { appendInstructionFile = orig })
+			appendInstructionFile = func(path, text string) error {
+				return errors.New("read-only file system")
+			}
+			out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitFail)
+			for _, f := range []string{claude, agy, grok} {
+				wantErr := fmt.Sprintf("Couldn't add to %q: read-only file system. Put the text there yourself.", f)
+				if !strings.Contains(errOut, wantErr) {
+					t.Errorf("err = %q, want %q", errOut, wantErr)
+				}
+			}
+			if strings.Contains(out, "A new session knows about xs from now on") {
+				t.Errorf("unexpected final session line when nothing was written:\n%s", out)
+			}
+		})
+	})
+
+	t.Run("linked_files_written_once", func(t *testing.T) {
+		t.Run("gemini_link_to_claude_existing", func(t *testing.T) {
+			claude, agy, _ := prep(t, true)
+			if err := os.WriteFile(claude, []byte("Rules.\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(claude, agy); err != nil {
+				t.Fatal(err)
+			}
+			out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitOK)
+			if errOut != "" {
+				t.Errorf("err = %q, want empty", errOut)
+			}
+			got := read(t, claude)
+			if want := "Rules.\n\n" + tellYourAI + "\n"; got != want {
+				t.Errorf("CLAUDE.md = %q, want %q", got, want)
+			}
+			if count := strings.Count(got, "xs -A"); count != 1 {
+				t.Errorf("xs -A count = %d, want 1", count)
+			}
+			assertSymlink(t, agy)
+			if want := fmt.Sprintf("Already in %q.", agy); !strings.Contains(out, want) {
+				t.Errorf("output missing %q:\n%s", want, out)
+			}
+		})
+
+		t.Run("gemini_link_to_claude_missing", func(t *testing.T) {
+			claude, agy, _ := prep(t, true)
+			if err := os.Symlink(claude, agy); err != nil {
+				t.Fatal(err)
+			}
+			out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitOK)
+			if errOut != "" {
+				t.Errorf("err = %q, want empty", errOut)
+			}
+			if got, want := read(t, claude), tellYourAI+"\n"; got != want {
+				t.Errorf("CLAUDE.md = %q, want %q", got, want)
+			}
+			assertSymlink(t, agy)
+			if want := fmt.Sprintf("Already in %q.", agy); !strings.Contains(out, want) {
+				t.Errorf("output missing %q:\n%s", want, out)
+			}
+		})
+
+		t.Run("both_links_to_existing_third", func(t *testing.T) {
+			claude, agy, _ := prep(t, true)
+			shared := filepath.Join(t.TempDir(), "shared.md")
+			if err := os.WriteFile(shared, []byte("Shared.\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(shared, claude); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(shared, agy); err != nil {
+				t.Fatal(err)
+			}
+			out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitOK)
+			if errOut != "" {
+				t.Errorf("err = %q, want empty", errOut)
+			}
+			if got, want := read(t, shared), "Shared.\n\n"+tellYourAI+"\n"; got != want {
+				t.Errorf("shared.md = %q, want %q", got, want)
+			}
+			assertSymlink(t, claude)
+			assertSymlink(t, agy)
+			if want := fmt.Sprintf("Already in %q.", agy); !strings.Contains(out, want) {
+				t.Errorf("output missing %q:\n%s", want, out)
+			}
+		})
+
+		t.Run("both_links_to_missing_third", func(t *testing.T) {
+			claude, agy, _ := prep(t, true)
+			shared := filepath.Join(t.TempDir(), "shared.md")
+			if err := os.Symlink(shared, claude); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(shared, agy); err != nil {
+				t.Fatal(err)
+			}
+			out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitOK)
+			if errOut != "" {
+				t.Errorf("err = %q, want empty", errOut)
+			}
+			if got, want := read(t, shared), tellYourAI+"\n"; got != want {
+				t.Errorf("shared.md = %q, want %q", got, want)
+			}
+			assertSymlink(t, claude)
+			assertSymlink(t, agy)
+			if want := fmt.Sprintf("Already in %q.", agy); !strings.Contains(out, want) {
+				t.Errorf("output missing %q:\n%s", want, out)
+			}
+		})
+	})
 }
 
 type noTimer struct{ errTimer }
@@ -416,8 +637,320 @@ func TestSetupSaysBeforeTheYesThatThereIsNoTimer(t *testing.T) {
 	}
 }
 
+func TestSetupSaysBeforeTheYesForLaunchd(t *testing.T) {
+	home := testkit.Env(t)
+	writeSettings(t, home, config.Config{
+		DataDir: filepath.Join(home, ".local", "share", "xs"),
+		Sources: []config.Source{{Name: "claude", Kind: "claude", Path: testkit.Transcripts(t)}},
+	})
+	for _, tc := range []struct {
+		name     string
+		exitCode string
+		want     string
+	}{
+		{
+			name:     "supported",
+			exitCode: "0",
+			want:     "- install the launchd job xs-collect to collect every 15 minutes while you are logged in\n",
+		},
+		{
+			name:     "not_supported",
+			exitCode: "113",
+			want:     "- not collect by itself: the timer needs a login on the Mac's own screen, so run xs setup again there, or run xs collect yourself\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binDir := t.TempDir()
+			script := "#!/bin/sh\nexit " + tc.exitCode + "\n"
+			if err := os.WriteFile(filepath.Join(binDir, "launchctl"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", binDir)
+
+			var out, errBuf bytes.Buffer
+			setupWithTimer(context.Background(), IO{In: strings.NewReader("no\n"), Out: &out, Err: &errBuf}, nil, timer.NewLaunchd())
+			if !strings.Contains(out.String(), tc.want) {
+				t.Errorf("output missing %q:\n%s", tc.want, out.String())
+			}
+			if strings.Contains(out.String(), "systemd") {
+				t.Errorf("unexpected systemd text for launchd:\n%s", out.String())
+			}
+		})
+	}
+}
+
+func TestSetupWithSystemctlBusError(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	home := testkit.Env(t)
+	writeSettings(t, home, config.Config{
+		DataDir: filepath.Join(home, ".local", "share", "xs"),
+		Sources: []config.Source{{Name: "claude", Kind: "claude", Path: testkit.Transcripts(t)}},
+	})
+
+	binDir := t.TempDir()
+	fakeSystemctl := filepath.Join(binDir, "systemctl")
+	script := "#!/bin/sh\necho \"Failed to connect to bus: No such file or directory\" >&2\nexit 1\n"
+	if err := os.WriteFile(fakeSystemctl, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake systemctl: %v", err)
+	}
+	pathEnv := binDir
+	if old := os.Getenv("PATH"); old != "" {
+		pathEnv = binDir + string(os.PathListSeparator) + old
+	}
+	t.Setenv("PATH", pathEnv)
+	if got, err := exec.LookPath("systemctl"); err != nil || got != fakeSystemctl {
+		t.Fatalf("exec.LookPath(systemctl) = %q, %v; want %q", got, err, fakeSystemctl)
+	}
+
+	var out, errBuf bytes.Buffer
+	code := Setup(context.Background(), IO{In: strings.NewReader("yes\n"), Out: &out, Err: &errBuf}, nil)
+	if code != ExitOK || errBuf.Len() != 0 {
+		t.Fatalf("code=%d err=%q out=%q", code, errBuf.String(), out.String())
+	}
+
+	beforeYes, afterYes, asked := strings.Cut(out.String(), "Type \"yes\" to continue: ")
+	if !asked {
+		t.Fatalf("setup output missing prompt:\n%s", out.String())
+	}
+	if !strings.Contains(beforeYes, "the timer needs systemd, which isn't running here") {
+		t.Errorf("before yes missing running-here message:\n%s", beforeYes)
+	}
+	if !strings.Contains(beforeYes, "run xs collect every 15 minutes yourself") {
+		t.Errorf("before yes missing manual collect message:\n%s", beforeYes)
+	}
+	if strings.Contains(beforeYes, "install the systemd user timer") {
+		t.Errorf("before yes unexpectedly promised a timer:\n%s", beforeYes)
+	}
+	if strings.Contains(afterYes, "The timer is on. Try: xs WORDS -A") {
+		t.Errorf("after yes unexpectedly said timer is on:\n%s", afterYes)
+	}
+
+	unitDir := filepath.Join(home, ".config", "systemd", "user")
+	for _, unit := range []string{"xs-collect.service", "xs-collect.timer"} {
+		path := filepath.Join(unitDir, unit)
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected %s not to exist, got err=%v", path, err)
+		}
+	}
+}
+
+func setProgramExecutable(t *testing.T, fn func() (string, error)) {
+	t.Helper()
+	orig := programExecutable
+	programExecutable = fn
+	t.Cleanup(func() { programExecutable = orig })
+}
+
+func setArgs0(t *testing.T, arg0 string) {
+	t.Helper()
+	orig := append([]string(nil), os.Args...)
+	os.Args = append([]string{arg0}, orig[1:]...)
+	t.Cleanup(func() { os.Args = orig })
+}
+
+func TestSetupGuideLocation(t *testing.T) {
+	ctx := context.Background()
+	prep := func(t *testing.T, homeGuide, shareGuide bool) (claude, wantShareGuide string) {
+		t.Helper()
+		home := testkit.Env(t)
+		projects := filepath.Join(home, ".claude", "projects")
+		if err := os.MkdirAll(filepath.Dir(projects), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(testkit.Transcripts(t), projects); err != nil {
+			t.Fatal(err)
+		}
+		prefix := filepath.Join(t.TempDir(), "usr")
+		exe := filepath.Join(prefix, "bin", "xs")
+		if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", t.TempDir())
+		setArgs0(t, "xs")
+		setProgramExecutable(t, func() (string, error) { return exe, nil })
+
+		wantShareGuide = filepath.Join(prefix, "share", "xs", "docs", "for-your-ai.md")
+		if shareGuide {
+			if err := os.MkdirAll(filepath.Dir(wantShareGuide), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(wantShareGuide, []byte("share guide"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if homeGuide {
+			homeGuidePath := filepath.Join(home, ".local", "lib", "xs", "docs", "for-your-ai.md")
+			if err := os.MkdirAll(filepath.Dir(homeGuidePath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(homeGuidePath, []byte("home guide"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return filepath.Join(home, ".claude", "CLAUDE.md"), wantShareGuide
+	}
+
+	run := func(t *testing.T) string {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		if code := setupWithTimer(ctx, IO{In: testkit.Terminal(t, "yes\nyes\n"), Out: &out, Err: &errBuf}, nil, tmfake.New()); code != ExitOK {
+			t.Fatalf("code = %d, want %d\nout:\n%s\nerr:\n%s", code, ExitOK, out.String(), errBuf.String())
+		}
+		return out.String()
+	}
+
+	read := func(t *testing.T, path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	t.Run("share_only", func(t *testing.T) {
+		claude, wantGuide := prep(t, false, true)
+		out := run(t)
+		wantText := fmt.Sprintf("%s How to use it well: `%s`.", tellYourAIBase, wantGuide)
+		if !strings.Contains(out, wantText) {
+			t.Errorf("stdout missing %q:\n%s", wantText, out)
+		}
+		if got := read(t, claude); got != wantText+"\n" {
+			t.Errorf("CLAUDE.md = %q, want %q", got, wantText+"\n")
+		}
+		if strings.Contains(out, "~/.local/lib/xs/docs/for-your-ai.md") {
+			t.Errorf("stdout unexpectedly named home guide:\n%s", out)
+		}
+	})
+
+	t.Run("both_places", func(t *testing.T) {
+		claude, shareGuide := prep(t, true, true)
+		out := run(t)
+		if !strings.Contains(out, tellYourAI) {
+			t.Errorf("stdout missing %q:\n%s", tellYourAI, out)
+		}
+		if got := read(t, claude); got != tellYourAI+"\n" {
+			t.Errorf("CLAUDE.md = %q, want %q", got, tellYourAI+"\n")
+		}
+		if strings.Contains(out, shareGuide) || strings.Contains(read(t, claude), shareGuide) {
+			t.Errorf("unexpectedly named share guide %q:\n%s", shareGuide, out)
+		}
+	})
+
+	t.Run("neither", func(t *testing.T) {
+		claude, _ := prep(t, false, false)
+		out := run(t)
+		if got := read(t, claude); got != tellYourAIBase+"\n" {
+			t.Errorf("CLAUDE.md = %q, want %q", got, tellYourAIBase+"\n")
+		}
+		if strings.Contains(out, "How to use it well:") || strings.Contains(read(t, claude), "How to use it well:") {
+			t.Errorf("unexpected guide sentence:\n%s", out)
+		}
+	})
+}
+
+func TestSetupGuideBesideSymlink(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, binDir, link string)
+	}{
+		{
+			name: "via_path",
+			setup: func(t *testing.T, binDir, link string) {
+				t.Setenv("PATH", binDir)
+				setArgs0(t, "xs")
+			},
+		},
+		{
+			name: "via_args0",
+			setup: func(t *testing.T, binDir, link string) {
+				t.Setenv("PATH", t.TempDir())
+				setArgs0(t, link)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := testkit.Env(t)
+			projects := filepath.Join(home, ".claude", "projects")
+			if err := os.MkdirAll(filepath.Dir(projects), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(testkit.Transcripts(t), projects); err != nil {
+				t.Fatal(err)
+			}
+
+			prefix := t.TempDir()
+			realExe := filepath.Join(prefix, "Cellar", "xs", "0.4.0", "bin", "xs")
+			realShare := filepath.Join(prefix, "Cellar", "xs", "0.4.0", "share", "xs")
+			realGuide := filepath.Join(realShare, "docs", "for-your-ai.md")
+			for _, d := range []string{filepath.Dir(realExe), filepath.Dir(realGuide)} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(realExe, []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(realGuide, []byte("guide"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			binDir := filepath.Join(prefix, "bin")
+			shareDir := filepath.Join(prefix, "share")
+			for _, d := range []string{binDir, shareDir} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link := filepath.Join(binDir, "xs")
+			if err := os.Symlink(realExe, link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(realShare, filepath.Join(shareDir, "xs")); err != nil {
+				t.Fatal(err)
+			}
+
+			tc.setup(t, binDir, link)
+			setProgramExecutable(t, func() (string, error) { return realExe, nil })
+
+			var out, errBuf bytes.Buffer
+			if code := setupWithTimer(ctx, IO{In: testkit.Terminal(t, "yes\nyes\n"), Out: &out, Err: &errBuf}, nil, tmfake.New()); code != ExitOK {
+				t.Fatalf("code = %d, want %d\nout:\n%s\nerr:\n%s", code, ExitOK, out.String(), errBuf.String())
+			}
+
+			wantGuide := filepath.Join(prefix, "share", "xs", "docs", "for-your-ai.md")
+			wantText := fmt.Sprintf("%s How to use it well: `%s`.", tellYourAIBase, wantGuide)
+			claude := filepath.Join(home, ".claude", "CLAUDE.md")
+			data, err := os.ReadFile(claude)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(data)
+			if got != wantText+"\n" {
+				t.Errorf("CLAUDE.md = %q, want %q", got, wantText+"\n")
+			}
+			if !strings.Contains(out.String(), wantText) {
+				t.Errorf("stdout missing %q:\n%s", wantText, out.String())
+			}
+			for _, forbidden := range []string{"Cellar", "0.4.0"} {
+				if strings.Contains(got, forbidden) || strings.Contains(out.String(), forbidden) {
+					t.Errorf("output leaked versioned path fragment %q:\nCLAUDE.md=%s\nstdout=%s", forbidden, got, out.String())
+				}
+			}
+		})
+	}
+}
+
 func TestPagesShowTheSetupLines(t *testing.T) {
-	for _, page := range []string{"README.md", "docs/guide.md", "docs/for-your-ai.md", "docs/install.md"} {
+	for _, page := range []string{"docs/guide.md", "docs/for-your-ai.md", "docs/install.md"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", page))
 		if err != nil {
 			t.Fatal(err)

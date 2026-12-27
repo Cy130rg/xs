@@ -170,7 +170,11 @@ func InFolder(ctx context.Context, db *index.DB, dir string) ([]core.SessionID, 
 			return nil, fmt.Errorf("forget in folder %q: %w", dir, err)
 		}
 		if _, ok := cwdMatch[cwd]; !ok {
-			cwdMatch[cwd] = anyBelow(pathForms(cwd, true), dirForms)
+			match, err := anyBelow(pathForms(cwd, true), dirForms)
+			if err != nil {
+				return nil, fmt.Errorf("forget in folder %q: %w", dir, err)
+			}
+			cwdMatch[cwd] = match
 		}
 		if !cwdMatch[cwd] {
 			continue
@@ -279,20 +283,29 @@ func pathForms(p string, withMain bool) []string {
 	}
 	clean := filepath.Clean(p)
 	resolved := rooms.ResolveLinks(clean)
-	if withMain {
-		return []string{clean, resolved, filepath.Clean(rooms.MainCheckout(resolved))}
+	out := []string{clean}
+	if resolved != clean {
+		out = append(out, resolved)
 	}
-	return []string{clean, resolved}
+	if withMain {
+		if main := filepath.Clean(rooms.MainCheckout(resolved)); !slices.Contains(out, main) {
+			out = append(out, main)
+		}
+	}
+	return out
 }
 
-func anyBelow(paths, ancestors []string) bool {
-	sep := string(filepath.Separator)
+func anyBelow(paths, ancestors []string) (bool, error) {
 	for _, p := range paths {
 		for _, a := range ancestors {
-			if p == a || (a == sep && strings.HasPrefix(p, sep)) || strings.HasPrefix(p, a+sep) {
-				return true
+			below, err := rooms.Below(p, a)
+			if err != nil {
+				return false, err
+			}
+			if below {
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }

@@ -26,12 +26,12 @@ These are their licences, copied word for word from the versions used.
 // the packages used, up to the top.
 func builtInLicences(t *testing.T, root string) []byte {
 	t.Helper()
-	goList := func(arch string, args ...string) string {
+	goList := func(goos, arch string, args ...string) string {
 		cmd := exec.Command("go", args...)
 		cmd.Dir = root
 		env := baseGoEnv()
 		env["CGO_ENABLED"] = "0"
-		env["GOOS"] = "linux"
+		env["GOOS"] = goos
 		env["GOARCH"] = arch
 		cmd.Env = replaceEnv(os.Environ(), env)
 		var stderr bytes.Buffer
@@ -43,8 +43,8 @@ func builtInLicences(t *testing.T, root string) []byte {
 		return string(out)
 	}
 
-	goRoot := strings.TrimSpace(goList("amd64", "env", "GOROOT"))
-	goVersion := strings.TrimSpace(goList("amd64", "env", "GOVERSION"))
+	goRoot := strings.TrimSpace(goList(releaseTargets[0].goos, releaseTargets[0].goarch, "env", "GOROOT"))
+	goVersion := strings.TrimSpace(goList(releaseTargets[0].goos, releaseTargets[0].goarch, "env", "GOVERSION"))
 	type licenceFile struct{ module, name, path string }
 	var files []licenceFile
 	add := func(module, top, dir string) {
@@ -70,7 +70,7 @@ func builtInLicences(t *testing.T, root string) []byte {
 	add("Go "+strings.TrimPrefix(goVersion, "go"), goRoot, goRoot)
 	const format = `{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{"\t"}}{{.Dir}}{{"\t"}}{{$.Dir}}{{end}}{{end}}`
 	for _, tgt := range releaseTargets {
-		for line := range strings.Lines(goList(tgt.goarch, "list", "-buildvcs=false", "-deps", "-f", format, "./cmd/xs")) {
+		for line := range strings.Lines(goList(tgt.goos, tgt.goarch, "list", "-buildvcs=false", "-deps", "-f", format, "./cmd/xs")) {
 			fields := strings.Split(strings.TrimSpace(line), "\t")
 			if len(fields) != 3 {
 				continue

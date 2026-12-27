@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"xs/internal/testkit"
 )
@@ -84,6 +85,7 @@ func TestInstallUnitsAndCalls(t *testing.T) {
 	gotTimer := mustRead(t, filepath.Join(unitDir, "xs-collect.timer"))
 	wantTimer := "[Unit]\n" +
 		"Description=Collect xs session transcripts\n" +
+		"ConditionPathExists=" + exe + "\n" +
 		"\n" +
 		"[Timer]\n" +
 		"OnStartupSec=5min\n" +
@@ -227,6 +229,145 @@ func TestExecStartQuoting(t *testing.T) {
 	}
 }
 
+func TestTimerConditionPathExists(t *testing.T) {
+	unitSection := func(t *testing.T, timerContent string) string {
+		t.Helper()
+		unit, _, ok := strings.Cut(timerContent, "\n[Timer]\n")
+		if !ok {
+			t.Fatalf("timer missing [Timer] section:\n%s", timerContent)
+		}
+		return unit
+	}
+
+	cases := []struct {
+		name     string
+		path     string
+		wantLine string // empty means no ConditionPathExists line expected
+	}{
+		{
+			name:     "plain",
+			path:     "/opt/xs/bin/xs",
+			wantLine: "ConditionPathExists=/opt/xs/bin/xs",
+		},
+		{
+			name:     "percent_doubled",
+			path:     "/tmp/100%done/xs",
+			wantLine: "ConditionPathExists=/tmp/100%%done/xs",
+		},
+		{
+			name:     "spaces_and_special_unquoted",
+			path:     `/tmp/my dir/a "b"\c $e/xs`,
+			wantLine: `ConditionPathExists=/tmp/my dir/a "b"\c $e/xs`,
+		},
+		{
+			name:     "newline_omitted",
+			path:     "/tmp/bad\npath/xs",
+			wantLine: "",
+		},
+		{
+			name:     "cr_omitted",
+			path:     "/tmp/bad\rpath/xs",
+			wantLine: "",
+		},
+		{
+			name:     "tab_omitted",
+			path:     "/tmp/bad\tpath/xs",
+			wantLine: "",
+		},
+		{
+			name:     "escape_omitted",
+			path:     "/tmp/bad\x1bpath/xs",
+			wantLine: "",
+		},
+		{
+			name:     "del_omitted",
+			path:     "/tmp/bad\x7fpath/xs",
+			wantLine: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := testkit.Env(t)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			t.Setenv("XDG_DATA_HOME", "")
+			tm := newFakeSystemd(tc.path, func(ctx context.Context, args ...string) (string, string, error) {
+				return "", "", nil
+			})
+			if err := tm.Install(context.Background()); err != nil {
+				t.Fatalf("Install() error = %v", err)
+			}
+			unitDir := filepath.Join(home, ".config", "systemd", "user")
+			service := mustRead(t, filepath.Join(unitDir, "xs-collect.service"))
+			timerContent := mustRead(t, filepath.Join(unitDir, "xs-collect.timer"))
+
+			if strings.Contains(service, "ConditionPathExists=") {
+				t.Errorf("service must not contain ConditionPathExists:\n%s", service)
+			}
+			if tc.wantLine == "" {
+				if strings.Contains(timerContent, "ConditionPathExists=") {
+					t.Errorf("timer unexpectedly contains ConditionPathExists:\n%s", timerContent)
+				}
+				return
+			}
+			unit := unitSection(t, timerContent)
+			found := false
+			for _, line := range strings.Split(unit, "\n") {
+				if line == tc.wantLine {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("timer [Unit] missing %q:\n%s", tc.wantLine, unit)
+			}
+		})
+	}
+
+	t.Run("matches_resolved_symlink_in_service", func(t *testing.T) {
+		home := testkit.Env(t)
+		t.Setenv("XDG_CONFIG_HOME", "")
+		t.Setenv("XDG_DATA_HOME", "")
+		realExe := makeScriptBinary(t, filepath.Join(home, "Cellar", "xs", "0.1.0", "bin", "xs"), "0.1.0")
+		pathDir := filepath.Join(home, "brew", "bin")
+		if err := os.MkdirAll(pathDir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", pathDir, err)
+		}
+		link := filepath.Join(pathDir, "xs")
+		if err := os.Symlink(realExe, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		t.Setenv("PATH", pathDir)
+		withArgs0(t, "xs")
+
+		tm := newFakeSystemd(realExe, func(ctx context.Context, args ...string) (string, string, error) {
+			return "", "", nil
+		})
+		if err := tm.Install(context.Background()); err != nil {
+			t.Fatalf("Install() error = %v", err)
+		}
+		unitDir := filepath.Join(home, ".config", "systemd", "user")
+		service := mustRead(t, filepath.Join(unitDir, "xs-collect.service"))
+		timerContent := mustRead(t, filepath.Join(unitDir, "xs-collect.timer"))
+
+		execPath := parseExecStartPath(t, service)
+		if execPath != link {
+			t.Fatalf("ExecStart path = %q, want link %q", execPath, link)
+		}
+		if strings.Contains(service, "ConditionPathExists=") {
+			t.Errorf("service must not contain ConditionPathExists:\n%s", service)
+		}
+		unit := unitSection(t, timerContent)
+		wantLine := "ConditionPathExists=" + link
+		if !strings.Contains(unit, "\n"+wantLine+"\n") && !strings.HasSuffix(unit, "\n"+wantLine) {
+			t.Errorf("timer [Unit] missing %q:\n%s", wantLine, unit)
+		}
+		if strings.Contains(timerContent, "Cellar") || strings.Contains(timerContent, "0.1.0") {
+			t.Errorf("timer leaked versioned path:\n%s", timerContent)
+		}
+	})
+}
+
 func TestProgramResolution(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -291,6 +432,209 @@ func TestProgramResolution(t *testing.T) {
 			}
 		})
 	}
+}
+
+func makeScriptBinary(t *testing.T, path, version string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	content := "#!/bin/sh\necho " + version + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	return path
+}
+
+func withArgs0(t *testing.T, arg0 string) {
+	t.Helper()
+	orig := append([]string(nil), os.Args...)
+	os.Args = append([]string{arg0}, orig[1:]...)
+	t.Cleanup(func() { os.Args = orig })
+}
+
+func parseExecStartPath(t *testing.T, service string) string {
+	t.Helper()
+	for _, line := range strings.Split(service, "\n") {
+		if after, ok := strings.CutPrefix(line, `ExecStart="`); ok {
+			if path, ok := strings.CutSuffix(after, `" collect`); ok {
+				return path
+			}
+		}
+	}
+	t.Fatalf("no ExecStart line found in service:\n%s", service)
+	return ""
+}
+
+func TestProgramResolutionLink(t *testing.T) {
+	installAndGetPath := func(t *testing.T, home, exe string) string {
+		t.Helper()
+		tm := newFakeSystemd(exe, func(ctx context.Context, args ...string) (string, string, error) {
+			return "", "", nil
+		})
+		if err := tm.Install(context.Background()); err != nil {
+			t.Fatalf("Install() error = %v", err)
+		}
+		service := mustRead(t, filepath.Join(home, ".config", "systemd", "user", "xs-collect.service"))
+		return parseExecStartPath(t, service)
+	}
+
+	t.Run("path_link_started_through_link_and_updated", func(t *testing.T) {
+		home := testkit.Env(t)
+		v1 := makeScriptBinary(t, filepath.Join(home, "Cellar", "xs", "0.1.0", "bin", "xs"), "0.1.0")
+		v2 := makeScriptBinary(t, filepath.Join(home, "Cellar", "xs", "0.2.0", "bin", "xs"), "0.2.0")
+		pathDir := filepath.Join(home, "brew", "bin")
+		if err := os.MkdirAll(pathDir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", pathDir, err)
+		}
+		link := filepath.Join(pathDir, "xs")
+		if err := os.Symlink(v1, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		t.Setenv("PATH", pathDir)
+		withArgs0(t, link)
+
+		got := installAndGetPath(t, home, v1)
+		if got != link {
+			t.Fatalf("named path = %q, want link %q", got, link)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatalf("remove link: %v", err)
+		}
+		if err := os.Symlink(v2, link); err != nil {
+			t.Fatalf("retarget symlink: %v", err)
+		}
+		out, err := exec.Command(got).Output()
+		if err != nil {
+			t.Fatalf("exec %s: %v", got, err)
+		}
+		if strings.TrimSpace(string(out)) != "0.2.0" {
+			t.Fatalf("retargeted output = %q, want %q", strings.TrimSpace(string(out)), "0.2.0")
+		}
+	})
+
+	t.Run("path_link_started_by_full_path", func(t *testing.T) {
+		home := testkit.Env(t)
+		v1 := makeScriptBinary(t, filepath.Join(home, "Cellar", "xs", "0.1.0", "bin", "xs"), "0.1.0")
+		v2 := makeScriptBinary(t, filepath.Join(home, "Cellar", "xs", "0.2.0", "bin", "xs"), "0.2.0")
+		pathDir := filepath.Join(home, "brew", "bin")
+		if err := os.MkdirAll(pathDir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", pathDir, err)
+		}
+		link := filepath.Join(pathDir, "xs")
+		if err := os.Symlink(v1, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		t.Setenv("PATH", pathDir)
+		withArgs0(t, v1)
+
+		got := installAndGetPath(t, home, v1)
+		if got != link {
+			t.Fatalf("named path = %q, want link %q", got, link)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatalf("remove link: %v", err)
+		}
+		if err := os.Symlink(v2, link); err != nil {
+			t.Fatalf("retarget symlink: %v", err)
+		}
+		out, err := exec.Command(got).Output()
+		if err != nil {
+			t.Fatalf("exec %s: %v", got, err)
+		}
+		if strings.TrimSpace(string(out)) != "0.2.0" {
+			t.Fatalf("retargeted output = %q, want %q", strings.TrimSpace(string(out)), "0.2.0")
+		}
+	})
+
+	t.Run("link_not_in_path_uses_args0", func(t *testing.T) {
+		home := testkit.Env(t)
+		v1 := makeScriptBinary(t, filepath.Join(home, "Cellar", "xs", "0.1.0", "bin", "xs"), "0.1.0")
+		linkDir := filepath.Join(home, "custom-bin")
+		if err := os.MkdirAll(linkDir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", linkDir, err)
+		}
+		link := filepath.Join(linkDir, "xs")
+		if err := os.Symlink(v1, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		t.Setenv("PATH", t.TempDir())
+		withArgs0(t, link)
+
+		got := installAndGetPath(t, home, v1)
+		if got != link {
+			t.Fatalf("named path = %q, want %q", got, link)
+		}
+	})
+
+	t.Run("local_bin_wins_over_path_and_args0", func(t *testing.T) {
+		home := testkit.Env(t)
+		v1 := makeScriptBinary(t, filepath.Join(home, "Cellar", "xs", "0.1.0", "bin", "xs"), "0.1.0")
+		pathDir := filepath.Join(home, "brew", "bin")
+		localDir := filepath.Join(home, ".local", "bin")
+		for _, d := range []string{pathDir, localDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatalf("mkdir %s: %v", d, err)
+			}
+		}
+		pathLink := filepath.Join(pathDir, "xs")
+		localLink := filepath.Join(localDir, "xs")
+		if err := os.Symlink(v1, pathLink); err != nil {
+			t.Fatalf("symlink path: %v", err)
+		}
+		if err := os.Symlink(v1, localLink); err != nil {
+			t.Fatalf("symlink local: %v", err)
+		}
+		t.Setenv("PATH", pathDir)
+		withArgs0(t, pathLink)
+
+		got := installAndGetPath(t, home, v1)
+		if got != localLink {
+			t.Fatalf("named path = %q, want %q", got, localLink)
+		}
+	})
+
+	t.Run("local_bin_different_program_ignored", func(t *testing.T) {
+		home := testkit.Env(t)
+		v1 := makeScriptBinary(t, filepath.Join(home, "Cellar", "xs", "0.1.0", "bin", "xs"), "0.1.0")
+		other := makeScriptBinary(t, filepath.Join(home, "other", "xs"), "other")
+		pathDir := filepath.Join(home, "brew", "bin")
+		localDir := filepath.Join(home, ".local", "bin")
+		for _, d := range []string{pathDir, localDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatalf("mkdir %s: %v", d, err)
+			}
+		}
+		pathLink := filepath.Join(pathDir, "xs")
+		localLink := filepath.Join(localDir, "xs")
+		if err := os.Symlink(v1, pathLink); err != nil {
+			t.Fatalf("symlink path: %v", err)
+		}
+		if err := os.Symlink(other, localLink); err != nil {
+			t.Fatalf("symlink local: %v", err)
+		}
+		t.Setenv("PATH", pathDir)
+		withArgs0(t, v1)
+
+		got := installAndGetPath(t, home, v1)
+		if got != pathLink {
+			t.Fatalf("named path = %q, want %q", got, pathLink)
+		}
+	})
+
+	t.Run("other_xs_on_path_ignored", func(t *testing.T) {
+		home := testkit.Env(t)
+		v1 := makeScriptBinary(t, filepath.Join(home, "Cellar", "xs", "0.1.0", "bin", "xs"), "0.1.0")
+		pathDir := filepath.Join(home, "other-bin")
+		makeScriptBinary(t, filepath.Join(pathDir, "xs"), "other")
+		t.Setenv("PATH", pathDir)
+		withArgs0(t, "xs")
+
+		got := installAndGetPath(t, home, v1)
+		if got != v1 {
+			t.Fatalf("named path = %q, want %q", got, v1)
+		}
+	})
 }
 
 func TestEnvironmentLines(t *testing.T) {
@@ -428,4 +772,117 @@ func TestInstallFailureAndUnsupported(t *testing.T) {
 			assertMissing(t, filepath.Join(unitDir, "xs-collect.timer"))
 		})
 	}
+}
+
+func TestSupported(t *testing.T) {
+	wantArgs := []string{"--user", "show", "--property=Version"}
+	cases := []struct {
+		name    string
+		timeout time.Duration
+		run     func(ctx context.Context, args ...string) (string, string, error)
+		want    bool
+		check   func(t *testing.T, ctxErr error, elapsed time.Duration)
+	}{
+		{
+			name: "systemd_answers",
+			run: func(ctx context.Context, args ...string) (string, string, error) {
+				return "Version=255\n", "", nil
+			},
+			want: true,
+		},
+		{
+			name: "no_systemctl",
+			run: func(ctx context.Context, args ...string) (string, string, error) {
+				return "", "", exec.ErrNotFound
+			},
+			want: false,
+		},
+		{
+			name: "failed_to_connect_to_bus",
+			run: func(ctx context.Context, args ...string) (string, string, error) {
+				return "", "Failed to connect to bus: No such file or directory\n", errors.New("exit status 1")
+			},
+			want: false,
+		},
+		{
+			name: "not_booted_with_systemd",
+			run: func(ctx context.Context, args ...string) (string, string, error) {
+				return "", "System has not been booted with systemd as init system (PID 1). Can't operate.\n", errors.New("exit status 1")
+			},
+			want: false,
+		},
+		{
+			name: "another_error",
+			run: func(ctx context.Context, args ...string) (string, string, error) {
+				return "", "Failed to get properties: Access denied\n", errors.New("exit status 1")
+			},
+			want: true,
+		},
+		{
+			name:    "timeout",
+			timeout: 20 * time.Millisecond,
+			run: func(ctx context.Context, args ...string) (string, string, error) {
+				<-ctx.Done()
+				return "", "", ctx.Err()
+			},
+			want: true,
+			check: func(t *testing.T, ctxErr error, elapsed time.Duration) {
+				t.Helper()
+				if !errors.Is(ctxErr, context.DeadlineExceeded) {
+					t.Errorf("ctx.Err() = %v, want context.DeadlineExceeded", ctxErr)
+				}
+				if elapsed >= time.Second {
+					t.Errorf("Supported() took %v, want prompt timeout", elapsed)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotArgs []string
+			var gotDeadline time.Time
+			var gotHasDeadline bool
+			var gotCtxErr error
+			tm := NewSystemd()
+			tm.supportTimeout = tc.timeout
+			tm.run = func(ctx context.Context, args ...string) (string, string, error) {
+				gotArgs = append([]string(nil), args...)
+				gotDeadline, gotHasDeadline = ctx.Deadline()
+				stdout, stderr, err := tc.run(ctx, args...)
+				gotCtxErr = ctx.Err()
+				return stdout, stderr, err
+			}
+
+			start := time.Now()
+			got := tm.Supported()
+			elapsed := time.Since(start)
+
+			if got != tc.want {
+				t.Errorf("Supported() = %v, want %v", got, tc.want)
+			}
+			if !reflect.DeepEqual(gotArgs, wantArgs) {
+				t.Errorf("args = %v, want %v", gotArgs, wantArgs)
+			}
+			if !gotHasDeadline {
+				t.Fatal("expected context deadline to be set")
+			}
+			if tc.timeout == 0 {
+				if rem := time.Until(gotDeadline); rem <= 3*time.Second || rem > 5*time.Second {
+					t.Errorf("default deadline remaining = %v, want (3s, 5s]", rem)
+				}
+			}
+			if tc.check != nil {
+				tc.check(t, gotCtxErr, elapsed)
+			}
+		})
+	}
+
+	t.Run("no_systemctl_empty_path", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		tm := NewSystemd()
+		if tm.Supported() {
+			t.Errorf("Supported() = true with empty PATH, want false")
+		}
+	})
 }

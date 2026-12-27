@@ -179,6 +179,30 @@ func TestFirstHit(t *testing.T) {
 		t.Fatalf("write settings.json: %v", err)
 	}
 
+	unitDir := filepath.Join(configHome, "systemd", "user")
+	checkProbeOnly := func(label string) {
+		t.Helper()
+		logBytes, err := os.ReadFile(systemctlLog)
+		if err != nil {
+			t.Fatalf("%s: read systemctl log: %v", label, err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(logBytes), "\n"), "\n")
+		if len(lines) == 0 || lines[0] == "" {
+			t.Fatalf("%s: expected at least one systemctl probe call, got %q", label, string(logBytes))
+		}
+		for _, line := range lines {
+			if line != "--user show --property=Version" {
+				t.Fatalf("%s: unexpected systemctl call %q in %q", label, line, string(logBytes))
+			}
+		}
+		for _, unit := range []string{"xs-collect.service", "xs-collect.timer"} {
+			p := filepath.Join(unitDir, unit)
+			if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s: expected %s not to exist, got err=%v", label, p, err)
+			}
+		}
+	}
+
 	// Step A: xs setup with "no", then with "yes".
 	stdout, stderr, code := runXS("no\n", "setup")
 	t.Logf("setup no: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
@@ -188,9 +212,7 @@ func TestFirstHit(t *testing.T) {
 	if _, err := os.Lstat(dataDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("xs setup (no): expected data folder %s not to exist, got err=%v", dataDir, err)
 	}
-	if _, err := os.Lstat(systemctlLog); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("xs setup (no): expected systemctl not to run, got err=%v", err)
-	}
+	checkProbeOnly("xs setup (no)")
 
 	// A "yes" through a pipe is not a person's: nothing is copied.
 	piped := exec.Command(binPath, "setup")
@@ -201,6 +223,7 @@ func TestFirstHit(t *testing.T) {
 	if _, err := os.Lstat(dataDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("xs setup (piped yes): expected data folder %s not to exist, got err=%v", dataDir, err)
 	}
+	checkProbeOnly("xs setup (piped yes)")
 
 	stdout, stderr, code = runXS("yes\n", "setup")
 	t.Logf("setup yes: exit=%d stderr=%q", code, stderr)
@@ -231,7 +254,6 @@ func TestFirstHit(t *testing.T) {
 	if !strings.Contains(string(sysLogBytes), "enable --now xs-collect.timer") {
 		t.Fatalf("systemctl log %q missing %q", string(sysLogBytes), "enable --now xs-collect.timer")
 	}
-	unitDir := filepath.Join(configHome, "systemd", "user")
 	serviceBytes, err := os.ReadFile(filepath.Join(unitDir, "xs-collect.service"))
 	if err != nil {
 		t.Fatalf("read xs-collect.service: %v", err)

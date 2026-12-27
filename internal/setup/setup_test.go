@@ -47,6 +47,10 @@ type hookTimer struct {
 
 func (h hookTimer) Install(ctx context.Context) error { return h.install(ctx) }
 
+type unsupportedTimer struct{ hookTimer }
+
+func (unsupportedTimer) Supported() bool { return false }
+
 func oneSessionSource(t *testing.T, name string, mod time.Time) *srcfake.Source {
 	t.Helper()
 	s := srcfake.New(name, false)
@@ -555,5 +559,74 @@ func TestRunEscapesControlCharsInDataDir(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "\x1b") || strings.Contains(out.String(), "\x1b") {
 		t.Errorf("raw escape leaked: err=%q out=%q", err.Error(), out.String())
+	}
+}
+
+func TestRunLaunchdTimerDescription(t *testing.T) {
+	ctx := context.Background()
+	mod := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name     string
+		exitCode string
+		noScript bool
+		want     string
+	}{
+		{
+			name:     "supported",
+			exitCode: "0",
+			want:     "- install the launchd job xs-collect to collect every 15 minutes while you are logged in\n",
+		},
+		{
+			name:     "not_supported",
+			exitCode: "113",
+			want:     "- not collect by itself: the timer needs a login on the Mac's own screen, so run xs setup again there, or run xs collect yourself\n",
+		},
+		{
+			name:     "no_launchctl",
+			noScript: true,
+			want:     "- not collect by itself: the timer needs a login on the Mac's own screen, so run xs setup again there, or run xs collect yourself\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := testkit.Env(t)
+			binDir := t.TempDir()
+			if !tc.noScript {
+				script := "#!/bin/sh\nexit " + tc.exitCode + "\n"
+				if err := os.WriteFile(filepath.Join(binDir, "launchctl"), []byte(script), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", binDir)
+
+			paths := config.Paths{Settings: filepath.Join(home, ".config", "xs"), Data: filepath.Join(home, ".local", "share", "xs")}
+			cfg := config.Config{DataDir: paths.Data, Sources: []config.Source{{Name: "claude", Path: "/src"}}}
+			var out bytes.Buffer
+			done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, timer.NewLaunchd(), func(context.Context) bool { return true }, strings.NewReader("no\n"), &out)
+			if err != nil || done {
+				t.Fatalf("done=%v err=%v, want done=false err=nil", done, err)
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Errorf("output missing %q:\n%s", tc.want, out.String())
+			}
+		})
+	}
+}
+
+func TestRunUnsupportedTimerDescription(t *testing.T) {
+	ctx := context.Background()
+	home := testkit.Env(t)
+	mod := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	paths := config.Paths{Settings: filepath.Join(home, ".config", "xs"), Data: filepath.Join(home, ".local", "share", "xs")}
+	cfg := config.Config{DataDir: paths.Data, Sources: []config.Source{{Name: "claude", Path: "/src"}}}
+
+	var out bytes.Buffer
+	done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, unsupportedTimer{}, func(context.Context) bool { return true }, strings.NewReader("no\n"), &out)
+	if err != nil || done {
+		t.Fatalf("done=%v err=%v, want done=false err=nil", done, err)
+	}
+	want := "- not collect by itself: the timer needs systemd, which isn't running here, so run xs collect every 15 minutes yourself, for example with cron\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("output missing %q:\n%s", want, out.String())
 	}
 }

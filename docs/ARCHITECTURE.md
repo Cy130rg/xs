@@ -20,7 +20,7 @@ binary with no server, no account, and no network calls.
 | `internal/source/agy` | agy CLI session reader (`transcript_full.jsonl`, `conversation_summaries.db`, `history.jsonl`) |
 | `internal/source/grok` | Grok CLI session transcript reader (`chat_history.jsonl`, `updates.jsonl`, `summary.json`) |
 | `internal/source/worker` | Untrusted container worker drop-folder reader (validates paths, size cap, ignores links and archives) |
-| `internal/timer` | `Timer` interface, Linux systemd user unit installer (`Install` only), non-Linux `ErrUnsupported` |
+| `internal/timer` | `Timer` interface with optional `Supported`/`Describe`, Linux systemd user unit installer, macOS launchd user agent installer, shared program-path resolution, other `ErrUnsupported` |
 | `internal/timer/fake` | In-memory `Timer` implementation for tests |
 | `internal/raw` | Raw copy storage, `state/` progress files, `Open`, `Rewrite`, `Remove`, and zstd pack/unpack (sole `klauspost/compress` importer) |
 | `internal/scrub` | Known key patterns, exact user secrets from secret files, rules version, and index-only heuristic guesses |

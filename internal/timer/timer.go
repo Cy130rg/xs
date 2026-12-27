@@ -20,3 +20,12 @@ func Supported(tm Timer) bool {
 	s, ok := tm.(interface{ Supported() bool })
 	return !ok || s.Supported()
 }
+
+// Describe returns the setup description line supplied by tm, or "" if tm does
+// not implement Describe.
+func Describe(tm Timer) string {
+	if d, ok := tm.(interface{ Describe() string }); ok {
+		return d.Describe()
+	}
+	return ""
+}

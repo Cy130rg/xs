@@ -90,7 +90,7 @@ xs: last complete collect: 03-02 09:14 (26h ago). Run xs collect to see why.
 | `parse settings ...: unknown field` or `unexpected EOF` | a typing error in the settings file, or a setting that a newer version knows | the message names the word; correct it or take it out |
 | `file is not a database` | the search index is damaged, for instance by a full disk | `xs rebuild`. It makes the index again from `xs`'s own copies |
 | `this index was made by a newer xs` | you went back to an older version, or the index file is damaged | go forward to the newer version again; if you never had a newer one, `xs rebuild` |
-| `No supported timer on this system` | no systemd | run `xs collect` yourself, or from your own scheduler |
+| `No supported timer on this system` | no systemd | run `xs collect` every 15 minutes yourself, for example with cron |
 | a new version misbehaves | | go back: `sh ~/.local/lib/xs/current/install.sh --use vX.Y.Z` with the version you had. If that one complains about a setting, take the new setting out |
 
 Still stuck? These three show the state of things:
@@ -123,3 +123,11 @@ More: [what xs protects, and what it doesn't](privacy.md).
 Your data is in `~/.local/share/xs`, your settings in `~/.config/xs`. Copy both and you have everything. The copies aren't encrypted, so a backup of them should be.
 
 Claude Code deletes its old sessions after a while. `xs` keeps its copy, so for old sessions that copy may be the only one.
+
+## What it costs
+
+Measured on one desktop PC:
+
+- **Time:** a typical search takes about a tenth of a second, over 31,000 sessions and a million turns.
+- **Your agent's context:** looking up something from an old session added about 8,000 tokens (typical of ten questions, with Claude Code). The old sessions themselves had grown by about 170,000, so you can start a fresh session instead of dragging a long one along.
+- **Disk:** a session is compressed after a week without changes, to less than a third of its size. The search index comes on top.

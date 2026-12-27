@@ -67,9 +67,12 @@ func Run(ctx context.Context, cfg config.Config, paths config.Paths, sources []s
 		_, err = fmt.Fprintf(out, "No sessions found in the folders above. If you haven't used your AI tool on this computer yet, use it once, then run xs setup again. The folders are set in %q.\n", settingsFile)
 		return false, err
 	}
-	timerLine := "install the systemd user timer xs-collect.timer to collect every 15 minutes while you are logged in"
-	if !timer.Supported(tm) {
-		timerLine = "not collect by itself: the timer needs systemd, which isn't here, so run xs collect every 15 minutes yourself, for example with cron"
+	timerLine := timer.Describe(tm)
+	if timerLine == "" {
+		timerLine = "install the systemd user timer xs-collect.timer to collect every 15 minutes while you are logged in"
+		if !timer.Supported(tm) {
+			timerLine = "not collect by itself: the timer needs systemd, which isn't running here, so run xs collect every 15 minutes yourself, for example with cron"
+		}
 	}
 	if _, err = fmt.Fprintf(out, "xs will:\n- copy sessions to %q (readable only by you) and build an index\n- scrub known key formats and %d secret file(s) first (this still misses some secrets)\n- %s\n- send nothing over the network\nFolders containing a %s file are left out. To leave a folder out, stop here and run: xs leave-out DIR\nSettings file: %q\nType \"yes\" to continue: ", cfg.DataDir, len(cfg.SecretFiles), timerLine, leaveout.MarkerName, settingsFile); err != nil {
 		return false, err

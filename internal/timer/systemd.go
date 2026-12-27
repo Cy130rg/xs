@@ -7,20 +7,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-
-	"xs/internal/fsx"
+	"time"
+	"unicode"
 )
 
 const (
-	serviceUnit = "xs-collect.service"
-	timerUnit   = "xs-collect.timer"
-
-	timerUnitContent = "[Unit]\nDescription=Collect xs session transcripts\n\n[Timer]\nOnStartupSec=5min\nOnUnitActiveSec=15min\n\n[Install]\nWantedBy=timers.target\n"
+	serviceUnit      = "xs-collect.service"
+	timerUnit        = "xs-collect.timer"
+	supportedTimeout = 5 * time.Second
 )
 
 var (
@@ -38,8 +36,9 @@ var (
 
 // Systemd manages the Linux systemd user timer for xs collect.
 type Systemd struct {
-	run        func(ctx context.Context, args ...string) (stdout, stderr string, err error)
-	executable func() (string, error)
+	run            func(ctx context.Context, args ...string) (stdout, stderr string, err error)
+	executable     func() (string, error)
+	supportTimeout time.Duration
 }
 
 // NewSystemd returns a systemd user Timer.
@@ -48,13 +47,29 @@ func NewSystemd() *Systemd { return &Systemd{} }
 // System returns the default Timer for the current operating system.
 func System() Timer { return NewSystemd() }
 
-// Supported reports whether this system has systemd's command.
+// Supported reports whether this user has a running systemd user manager.
 func (s *Systemd) Supported() bool {
-	if s.run != nil {
+	timeout := s.supportTimeout
+	if timeout <= 0 {
+		timeout = supportedTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	_, stderr, err := s.systemctl(ctx, "--user", "show", "--property=Version")
+	if err == nil {
 		return true
 	}
-	_, err := exec.LookPath("systemctl")
-	return err == nil
+	if ctx.Err() != nil {
+		return true
+	}
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if isNoUserManager(stderr) {
+		return false
+	}
+	return true
 }
 
 // Install writes and enables the systemd user service and timer units.
@@ -66,17 +81,17 @@ func (s *Systemd) Install(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("systemd timer install: %w", err)
 	}
-	program, err := s.resolveProgram()
+	program, err := ResolveProgram(s.executable)
 	if err != nil {
 		return fmt.Errorf("systemd timer install: %w", err)
 	}
-	if err := ensureUnitDir(unitDir); err != nil {
+	if err := ensureDir(unitDir); err != nil {
 		return fmt.Errorf("systemd timer install: %w", err)
 	}
 
 	targets := []struct{ path, content string }{
 		{servicePath, renderService(program)},
-		{timerPath, timerUnitContent},
+		{timerPath, renderTimer(program)},
 	}
 	prev := make([][]byte, len(targets))
 	for i, t := range targets {
@@ -125,40 +140,6 @@ func unitPaths() (dir, servicePath, timerPath string, err error) {
 	return dir, filepath.Join(dir, serviceUnit), filepath.Join(dir, timerUnit), nil
 }
 
-func ensureUnitDir(dir string) error {
-	fi, err := os.Stat(dir)
-	if err == nil {
-		if !fi.IsDir() {
-			return fmt.Errorf("%s is not a directory", dir)
-		}
-		return nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("stat %s: %w", dir, err)
-	}
-	return fsx.MkdirPrivate(dir)
-}
-
-func (s *Systemd) resolveProgram() (string, error) {
-	exeFn := s.executable
-	if exeFn == nil {
-		exeFn = os.Executable
-	}
-	exePath, err := exeFn()
-	if err != nil {
-		return "", fmt.Errorf("resolve executable: %w", err)
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		linkPath := filepath.Join(home, ".local", "bin", "xs")
-		linkInfo, lErr := os.Stat(linkPath)
-		exeInfo, eErr := os.Stat(exePath)
-		if lErr == nil && eErr == nil && os.SameFile(linkInfo, exeInfo) {
-			return linkPath, nil
-		}
-	}
-	return exePath, nil
-}
-
 func renderService(program string) string {
 	var b strings.Builder
 	b.WriteString("[Unit]\nDescription=Collect xs session transcripts\n\n[Service]\nType=oneshot\nNice=10\nIOSchedulingClass=idle\n")
@@ -172,6 +153,27 @@ func renderService(program string) string {
 	b.WriteString(`ExecStart="`)
 	b.WriteString(systemdExecEsc.Replace(program))
 	b.WriteString("\" collect\n")
+	return b.String()
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func renderTimer(program string) string {
+	var b strings.Builder
+	b.WriteString("[Unit]\nDescription=Collect xs session transcripts\n")
+	if program != "" && !hasControlChar(program) {
+		b.WriteString("ConditionPathExists=")
+		b.WriteString(strings.ReplaceAll(program, "%", "%%"))
+		b.WriteByte('\n')
+	}
+	b.WriteString("\n[Timer]\nOnStartupSec=5min\nOnUnitActiveSec=15min\n\n[Install]\nWantedBy=timers.target\n")
 	return b.String()
 }
 
@@ -213,11 +215,4 @@ func systemctlErr(ctx context.Context, op string, args []string, stdout, stderr 
 		return fmt.Errorf("systemd timer %s: systemctl %s: %s: %w", op, strings.Join(args, " "), detail, err)
 	}
 	return fmt.Errorf("systemd timer %s: systemctl %s: %w", op, strings.Join(args, " "), err)
-}
-
-func writeUnitAtomic(path, content string) error {
-	return fsx.WriteAtomic(path, func(w io.Writer) error {
-		_, err := io.WriteString(w, content)
-		return err
-	})
 }

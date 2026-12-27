@@ -127,20 +127,79 @@ check_links() {
 	return 0
 }
 
+check_darwin_arch() {
+	arch=$(uname -m)
+	if [ "$arch" = "arm64" ]; then
+		return 0
+	fi
+	arm64_opt=""
+	if command -v sysctl >/dev/null 2>&1; then
+		arm64_opt=$(sysctl -n hw.optional.arm64 2>/dev/null || true)
+	fi
+	if [ "$arm64_opt" = "1" ]; then
+		return 0
+	fi
+	printf 'This download is for Macs with Apple silicon (M1 or later); on an Intel Mac you can build xs from the source (not tested), see the README.\n' >&2
+	return 1
+}
+
+replace_link() {
+	tmp="$1"
+	link="$2"
+	expected="$3"
+
+	if [ "$OS" != "Darwin" ]; then
+		mv -T "$tmp" "$link"
+		return 0
+	fi
+
+	if ! mv -h "$tmp" "$link" 2>/dev/null; then
+		if [ ! -L "$tmp" ]; then
+			printf 'install.sh: temporary link %s missing while updating %s\n' "$tmp" "$link" >&2
+			return 1
+		fi
+		if [ -L "$link" ]; then
+			rm -f "$link"
+		elif [ -e "$link" ]; then
+			printf 'install.sh: refusing to replace %s: not a symlink\n' "$link" >&2
+			return 1
+		fi
+		if [ -L "$link" ] || [ -e "$link" ]; then
+			printf 'install.sh: refusing to replace %s: still exists\n' "$link" >&2
+			return 1
+		fi
+		mv "$tmp" "$link"
+	fi
+
+	if [ ! -L "$link" ]; then
+		printf 'install.sh: %s is not a symlink after update\n' "$link" >&2
+		return 1
+	fi
+	actual=$(readlink "$link")
+	if [ "$actual" != "$expected" ]; then
+		printf 'install.sh: %s points to %s, expected %s\n' "$link" "$actual" "$expected" >&2
+		return 1
+	fi
+	if [ -L "$tmp" ] || [ -e "$tmp" ]; then
+		printf 'install.sh: failed to replace %s\n' "$link" >&2
+		return 1
+	fi
+}
+
 switch_links() {
 	ver="$1"
 
 	TMP_CURRENT="$LIB_DIR/.current-tmp-$$"
 	rm -f "$TMP_CURRENT"
 	ln -s "$ver" "$TMP_CURRENT"
-	mv -T "$TMP_CURRENT" "$CURRENT_LINK"
+	replace_link "$TMP_CURRENT" "$CURRENT_LINK" "$ver"
 	TMP_CURRENT=""
 
 	if [ -d "$LIB_DIR/$ver/docs" ] && [ ! -L "$LIB_DIR/$ver/docs" ]; then
 		TMP_DOCS="$LIB_DIR/.docs-tmp-$$"
 		rm -f "$TMP_DOCS"
 		ln -s "current/docs" "$TMP_DOCS"
-		mv -T "$TMP_DOCS" "$DOCS_LINK"
+		replace_link "$TMP_DOCS" "$DOCS_LINK" "current/docs"
 		TMP_DOCS=""
 	elif [ -L "$DOCS_LINK" ]; then
 		rm -f "$DOCS_LINK"
@@ -149,7 +208,7 @@ switch_links() {
 	TMP_BIN="$BIN_DIR/.xs-tmp-$$"
 	rm -f "$TMP_BIN"
 	ln -s "../lib/xs/current/xs" "$TMP_BIN"
-	mv -T "$TMP_BIN" "$BIN_LINK"
+	replace_link "$TMP_BIN" "$BIN_LINK" "../lib/xs/current/xs"
 	TMP_BIN=""
 }
 
@@ -202,6 +261,11 @@ elif [ "$#" -eq 2 ] && [ "$1" = "--use" ]; then
 else
 	usage
 	exit 2
+fi
+
+OS=$(uname -s)
+if [ "$OS" = "Darwin" ]; then
+	check_darwin_arch || exit 1
 fi
 
 if [ "$MODE" = "use" ]; then
@@ -328,7 +392,15 @@ else
 		chmod 0755 "$TMP_STAGE/docs"
 	fi
 	chmod 0755 "$TMP_STAGE"
-	mv -T "$TMP_STAGE" "$VERSION_DIR"
+	if [ "$OS" = "Darwin" ]; then
+		if [ -e "$VERSION_DIR" ] || [ -L "$VERSION_DIR" ]; then
+			printf 'install.sh: refusing to install into %s: already exists\n' "$VERSION_DIR" >&2
+			exit 1
+		fi
+		mv "$TMP_STAGE" "$VERSION_DIR"
+	else
+		mv -T "$TMP_STAGE" "$VERSION_DIR"
+	fi
 	TMP_STAGE=""
 fi
 

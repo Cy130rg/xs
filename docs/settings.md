@@ -1,5 +1,7 @@
 # Settings
 
+This is an early version: names of flags and settings may still change before 1.0. The release notes will say so.
+
 Without `-A`, a search looks only in the folder you are in. That folder is the nearest git checkout containing your folder (worktrees share the main checkout's folder), a folder matched by a `folder_markers` rule in settings, or the folder itself.
 
 ## Every day
