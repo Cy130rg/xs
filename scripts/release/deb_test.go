@@ -202,8 +202,8 @@ func TestDebPackagesStructureAndBinary(t *testing.T) {
 	archBinaries := make(map[string][]byte)
 	for _, arch := range []string{"amd64", "arm64"} {
 		t.Run(arch, func(t *testing.T) {
-			debName := debFileName("v0.1.0", arch)
-			if want := "xs_0.1.0_" + arch + ".deb"; debName != want {
+			debName := debFileName(arch)
+			if want := "xs_" + arch + ".deb"; debName != want {
 				t.Fatalf("debFileName = %q, want %q", debName, want)
 			}
 			debBytes, err := os.ReadFile(filepath.Join(outDir, debName))

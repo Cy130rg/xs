@@ -1,6 +1,6 @@
 // Command release builds reproducible linux/amd64, linux/arm64, and
 // darwin/arm64 release archives of xs, along with reproducible Debian packages
-// (xs_X.Y.Z_amd64.deb and xs_X.Y.Z_arm64.deb) built from the same Linux
+// (xs_amd64.deb and xs_arm64.deb) built from the same Linux
 // binaries and listed after the archives in SHA256SUMS for manual verification
 // and signing.
 //

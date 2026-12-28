@@ -2,10 +2,11 @@
 
 ## Decision
 
-1. `scripts/release` writes `xs_X.Y.Z_amd64.deb` and `xs_X.Y.Z_arm64.deb` (no
-   leading `v`) alongside the three `.tar.gz` archives during the same build,
-   using the exact same compiled Linux `xs` binary bytes for each machine. Their
-   checksums follow the three archives in `SHA256SUMS`.
+1. `scripts/release` writes `xs_amd64.deb` and `xs_arm64.deb` (no version in
+   the name, so the README's install lines never change) alongside the three
+   `.tar.gz` archives during the same build, using the exact same compiled
+   Linux `xs` binary bytes for each machine. Their checksums follow the three
+   archives in `SHA256SUMS`.
 2. Each `.deb` is written in pure Go (`scripts/release/deb.go`) as an `ar`
    archive with three members in order:
    - `debian-binary` (`2.0\n`)

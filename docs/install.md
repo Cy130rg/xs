@@ -30,8 +30,8 @@ Update with `brew upgrade xs`. To remove it, first stop the timer as in
 ## Debian and Ubuntu
 
 ```sh
-curl -fLO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs_X.Y.Z_ARCH.deb
-sudo apt install ./xs_X.Y.Z_ARCH.deb
+curl -fLO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs_ARCH.deb
+sudo apt install ./xs_ARCH.deb
 xs setup
 ```
 

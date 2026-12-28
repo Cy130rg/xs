@@ -17,8 +17,8 @@ brew install cy130rg/tap/xs && xs setup
 Debian and Ubuntu:
 
 ```sh
-curl -fLO https://github.com/Cy130rg/xs/releases/download/v0.1.1/xs_0.1.1_amd64.deb
-sudo apt install ./xs_0.1.1_amd64.deb && xs setup
+curl -fLO https://github.com/Cy130rg/xs/releases/latest/download/xs_amd64.deb
+sudo apt install ./xs_amd64.deb && xs setup
 ```
 
 `xs setup` asks before it changes anything. [Other ways to install, arm64, updates, removing](docs/install.md)

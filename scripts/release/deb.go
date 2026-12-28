@@ -37,8 +37,8 @@ type debInputs struct {
 	licences []archiveEntry
 }
 
-func debFileName(version, arch string) string {
-	return fmt.Sprintf("xs_%s_%s.deb", strings.TrimPrefix(version, "v"), arch)
+func debFileName(arch string) string {
+	return fmt.Sprintf("xs_%s.deb", arch)
 }
 
 func withParentDirs(files []archiveEntry) ([]archiveEntry, error) {

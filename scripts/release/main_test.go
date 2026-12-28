@@ -268,8 +268,8 @@ func TestReproducibleRelease(t *testing.T) {
 		"xs-v0.1.0-darwin-arm64.tar.gz",
 		"xs-v0.1.0-linux-amd64.tar.gz",
 		"xs-v0.1.0-linux-arm64.tar.gz",
-		"xs_0.1.0_amd64.deb",
-		"xs_0.1.0_arm64.deb",
+		"xs_amd64.deb",
+		"xs_arm64.deb",
 	}
 	got1 := listDirNames(t, out1)
 	got2 := listDirNames(t, out2)
@@ -292,8 +292,8 @@ func TestReproducibleRelease(t *testing.T) {
 		"xs-v0.1.0-linux-amd64.tar.gz",
 		"xs-v0.1.0-linux-arm64.tar.gz",
 		"xs-v0.1.0-darwin-arm64.tar.gz",
-		"xs_0.1.0_amd64.deb",
-		"xs_0.1.0_arm64.deb",
+		"xs_amd64.deb",
+		"xs_arm64.deb",
 	}
 	for i, line := range sumsLines {
 		fields := strings.Fields(line)
@@ -835,8 +835,8 @@ func TestSignatureAndChecksums(t *testing.T) {
 		"xs-v0.1.0-linux-amd64.tar.gz",
 		"xs-v0.1.0-linux-arm64.tar.gz",
 		"xs-v0.1.0-darwin-arm64.tar.gz",
-		"xs_0.1.0_amd64.deb",
-		"xs_0.1.0_arm64.deb",
+		"xs_amd64.deb",
+		"xs_arm64.deb",
 	} {
 		stdout, stderr, err := runCmd(t, outDir, nil, "sh", "-c", verifyCmdFor(artifact))
 		if err != nil {

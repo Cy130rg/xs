@@ -1,0 +1,76 @@
+# Publishes a release when a tag vX.Y.Z is pushed. Nobody signs in and no key is here.
+# The tag's message holds the release notes, SHA256SUMS, its signature and the signers file.
+# A person signed SHA256SUMS with a hardware key. This job builds the files again and
+# publishes them only if every one matches. The same file in every product.
+name: release
+run-name: Release ${{ github.ref_name }}
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+defaults:
+  run:
+    shell: bash
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Get the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version: $GITHUB_REF"; exit 1; }
+          git init -q src
+          git -C src -c credential.helper='!gh auth git-credential' fetch -q --depth=1 \
+            "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_REF:$GITHUB_REF"
+          git -C src checkout -q "$GITHUB_REF"
+
+      - name: Check the signature
+        run: |
+          product=${GITHUB_REPOSITORY#*/}
+          mkdir out
+          git -C src cat-file tag "$GITHUB_REF" | sed '1,/^$/d' > message
+          awk '/^=== /{exit} {print}' message > notes.md
+          for f in SHA256SUMS SHA256SUMS.sig "$product-signers"; do
+            awk -v h="=== $f" '/^=== /{on = ($0 == h); next} on' message > "out/$f"
+            test -s "out/$f"
+          done
+          ssh-keygen -Y verify -f "out/$product-signers" -I "$product" -n "$product-release" \
+            -s out/SHA256SUMS.sig < out/SHA256SUMS
+
+      - name: Build again and compare
+        run: |
+          mkdir built
+          cd src
+          version=$(awk '$1 == "go" {print $2; exit}' go.mod)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "go.mod must name a full Go version"; exit 1; }
+          export GOTOOLCHAIN="go$version"
+          PATH="$(go env GOROOT)/bin:$PATH"
+          go run ./scripts/release -version "$GITHUB_REF_NAME" -out "$PWD/../built"
+          cd ../built
+          sha256sum --strict -c ../out/SHA256SUMS
+          awk '{print $2}' ../out/SHA256SUMS | while read -r f; do cp -- "$f" ../out/; done
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          product=${GITHUB_REPOSITORY#*/}; v=$GITHUB_REF_NAME
+          if gh release view "$v" > /dev/null 2>&1; then echo "there is a release or a draft $v already"; exit 1; fi
+          # People keep the signers file from their first download: it must not change.
+          # Compared with the newest release that has one; only a product's first release has nothing to compare with.
+          releases=$(gh api "repos/$GH_REPO/releases" -q '[.[] | select(.draft | not)] | length')
+          last=$(gh api "repos/$GH_REPO/releases" -q "[.[] | select(.draft | not) | select(any(.assets[]; .name == \"$product-signers\")) | .tag_name][0] // \"\"")
+          if [ "$releases" != 0 ]; then
+            [ -n "$last" ] || { echo "there are releases, but none has $product-signers"; exit 1; }
+            gh release download "$last" -p "$product-signers" -O - | cmp - "out/$product-signers"
+          fi
+          gh release create "$v" --draft --verify-tag --title "$v" --notes-file notes.md out/*
+          gh release download "$v" -D back
+          diff -r out back
+          gh release edit "$v" --draft=false --prerelease=false --latest
+          gh api "repos/$GH_REPO/releases/tags/$v" -q '"immutable: \(.immutable)  prerelease: \(.prerelease)  files: \(.assets | length)"' | tee end
+          grep -q '^immutable: true  prerelease: false' end

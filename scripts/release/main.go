@@ -189,7 +189,7 @@ func buildRelease(ctx context.Context, srcDir, version, outDir string) ([]sumRec
 		records = append(records, sumRecord{sumHex: sumHex, name: archiveName})
 
 		if tgt.goos == "linux" {
-			debName := debFileName(version, tgt.goarch)
+			debName := debFileName(tgt.goarch)
 			debPath := filepath.Join(outDir, debName)
 			debSum, err := writeDeb(debPath, debInputs{
 				version:  version,
