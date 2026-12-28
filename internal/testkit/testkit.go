@@ -11,6 +11,17 @@ import (
 	"time"
 )
 
+// TempDir returns t.TempDir() with symlinks resolved.
+func TempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("resolve temp dir %s: %v", dir, err)
+	}
+	return resolved
+}
+
 // Env points HOME, XDG_CONFIG_HOME, and XDG_DATA_HOME into a fresh temporary
 // directory for the duration of t and returns that home path.
 func Env(t *testing.T) string {

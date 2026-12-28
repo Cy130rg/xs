@@ -89,6 +89,79 @@ func errReason(err error) string {
 	return SanitizeLine(err.Error())
 }
 
+func warnOtherXS(out io.Writer) error {
+	exeFn := programExecutable
+	if exeFn == nil {
+		exeFn = os.Executable
+	}
+	exePath, err := exeFn()
+	if err != nil {
+		return nil
+	}
+	exeInfo, err := os.Stat(exePath)
+	if err != nil {
+		return nil
+	}
+	seen := []os.FileInfo{exeInfo}
+	var others []string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" {
+			continue
+		}
+		cand := filepath.Join(dir, "xs")
+		info, err := os.Stat(cand)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		dup := false
+		for _, prev := range seen {
+			if os.SameFile(info, prev) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		seen = append(seen, info)
+		others = append(others, cand)
+	}
+	if len(others) == 0 {
+		return nil
+	}
+	thisOne, err := timer.ResolveProgram(programExecutable)
+	if err != nil || thisOne == "" {
+		thisOne = exePath
+	}
+	for _, other := range others {
+		if _, err := fmt.Fprintf(out, "There is another xs: %q. This one is %q, version %s. Keep only one: docs/install.md says how to remove the other.\n", other, thisOne, BuildVersion); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func mentionedGuidePath(text string) string {
+	_, after, ok := strings.Cut(text, "How to use it well: ")
+	if !ok || !strings.HasPrefix(after, "`") {
+		return ""
+	}
+	path, _, ok := strings.Cut(after[1:], "`")
+	if !ok || path == "" || strings.ContainsAny(path, "\r\n") {
+		return ""
+	}
+	return path
+}
+
+func guidePathExists(path, home string) bool {
+	resolved := path
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		resolved = filepath.Join(home, rest)
+	}
+	fi, err := os.Stat(resolved)
+	return err == nil && !fi.IsDir()
+}
+
 // offerToTellAI shows the lines for the instructions files and adds them if the
 // person says yes. A file that names xs already is left alone. It returns ok
 // false when at least one instructions file could not be read or written
@@ -99,7 +172,8 @@ func offerToTellAI(cfg config.Config, in *bufio.Reader, out, errOut io.Writer) (
 		return false, fmt.Errorf("resolve home directory: %w", err)
 	}
 	text := tellYourAIBase
-	if guide := aiGuidePath(home); guide != "" {
+	guide := aiGuidePath(home)
+	if guide != "" {
 		text = fmt.Sprintf("%s How to use it well: `%s`.", tellYourAIBase, guide)
 	}
 	files := instructionFiles(cfg, home)
@@ -107,7 +181,11 @@ func offerToTellAI(cfg config.Config, in *bufio.Reader, out, errOut io.Writer) (
 		_, err = fmt.Fprintf(out, "\nOne step is left: tell your AI about xs. If you haven't yet, put this in its instructions file %s\n\n%s\n", tellYourAIFiles, text)
 		return err == nil, err
 	}
+	type staleGuide struct {
+		file, oldPath string
+	}
 	var missing []string
+	var stale []staleGuide
 	already := 0
 	ok = true
 	for _, file := range files {
@@ -119,22 +197,41 @@ func offerToTellAI(cfg config.Config, in *bufio.Reader, out, errOut io.Writer) (
 			ok = false
 			continue
 		}
-		if strings.Contains(string(data), "xs -A") {
-			already++
+		content := string(data)
+		if strings.Contains(content, "xs -A") {
+			if oldPath := mentionedGuidePath(content); oldPath != "" && guide != "" && !guidePathExists(oldPath, home) {
+				stale = append(stale, staleGuide{file: file, oldPath: oldPath})
+			} else {
+				already++
+			}
 			continue
 		}
 		missing = append(missing, file)
 	}
+	if len(stale) > 0 {
+		if _, err = fmt.Fprintln(out); err != nil {
+			return false, err
+		}
+		for _, s := range stale {
+			if _, err = fmt.Fprintf(out, "%q names a page that is gone: `%s`. Change it to: `%s`\n", s.file, SanitizeLine(s.oldPath), SanitizeLine(guide)); err != nil {
+				return false, err
+			}
+		}
+	}
 	if len(missing) == 0 {
-		if ok {
+		if ok && len(stale) == 0 {
 			_, err = fmt.Fprintln(out, "\nYour AI's instructions already name xs.")
 			return err == nil, err
 		}
 		if already > 0 {
-			_, err = fmt.Fprintln(out, "\nThe other instructions files already name xs.")
-			return false, err
+			prefix := "\n"
+			if len(stale) > 0 {
+				prefix = ""
+			}
+			_, err = fmt.Fprintf(out, "%sThe other instructions files already name xs.\n", prefix)
+			return ok && err == nil, err
 		}
-		return false, nil
+		return ok, nil
 	}
 	if _, err = fmt.Fprintf(out, "\nOne step is left: tell your AI about xs, or it won't know that it can search. This is the text:\n\n%s\n\nxs can add it at the end of:\n", text); err != nil {
 		return false, err
@@ -240,6 +337,11 @@ func setupWithTimer(ctx context.Context, std IO, args []string, tm timer.Timer) 
 	if from := answers(std.In); from != nil {
 		lines = bufio.NewReader(from)
 		in = lines
+	}
+	if std.Out != nil {
+		if err := warnOtherXS(std.Out); err != nil {
+			return fail(err)
+		}
 	}
 	done, err := setup.Run(ctx, cfg, paths, sources, runTimer, func(ctx context.Context) bool {
 		return Collect(ctx, std, nil) == ExitOK

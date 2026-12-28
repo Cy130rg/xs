@@ -606,6 +606,7 @@ func TestArchiveMetadataAndBinary(t *testing.T) {
 		{name: "docs/guide.md", mode: 0o644},
 		{name: "docs/for-your-ai.md", mode: 0o644},
 		{name: "docs/install.md", mode: 0o644},
+		{name: "docs/install-archive.md", mode: 0o644},
 		{name: "docs/settings.md", mode: 0o644},
 		{name: "docs/privacy.md", mode: 0o644},
 		{name: "docs/secrets.md", mode: 0o644},
@@ -705,7 +706,7 @@ func TestArchiveMetadataAndBinary(t *testing.T) {
 			t.Fatalf("broken relative links in archive docs:\n%s", strings.Join(problems, "\n"))
 		}
 		if checked == 0 {
-			t.Fatal("expected at least one relative link across the six doc pages")
+			t.Fatal("expected at least one relative link across the doc pages")
 		}
 	})
 
@@ -783,22 +784,35 @@ func TestSignatureAndChecksums(t *testing.T) {
 	if _, err := exec.LookPath("sha256sum"); err != nil {
 		t.Fatalf("sha256sum is required for this test: %v", err)
 	}
+	if _, err := exec.LookPath("shasum"); err != nil {
+		t.Fatalf("shasum is required for this test: %v", err)
+	}
 
 	root := repoRoot(t)
 	docVerifyCmd := "ssh-keygen -Y verify -f xs-signers -I xs -n xs-release -s SHA256SUMS.sig < SHA256SUMS && grep ' xs-vX.Y.Z-linux-ARCH.tar.gz$' SHA256SUMS | sha256sum -c"
-	docBytes, err := os.ReadFile(filepath.Join(root, "docs", "install.md"))
+	docMacVerifyCmd := "ssh-keygen -Y verify -f xs-signers -I xs -n xs-release -s SHA256SUMS.sig < SHA256SUMS && grep ' xs-vX.Y.Z-darwin-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c"
+	docBytes, err := os.ReadFile(filepath.Join(root, "docs", "install-archive.md"))
 	if err != nil {
-		t.Fatalf("read docs/install.md: %v", err)
+		t.Fatalf("read docs/install-archive.md: %v", err)
 	}
 	if !strings.Contains(string(docBytes), docVerifyCmd) {
-		t.Fatalf("docs/install.md does not contain exact verification command:\n%s", docVerifyCmd)
+		t.Fatalf("docs/install-archive.md does not contain exact verification command:\n%s", docVerifyCmd)
 	}
 	if !strings.Contains(string(docBytes), "`xs-vX.Y.Z-linux-ARCH.tar.gz: OK`") {
-		t.Fatal("docs/install.md does not state that the last line must read `xs-vX.Y.Z-linux-ARCH.tar.gz: OK`")
+		t.Fatal("docs/install-archive.md does not state that the last line must read `xs-vX.Y.Z-linux-ARCH.tar.gz: OK`")
+	}
+	if !strings.Contains(string(docBytes), docMacVerifyCmd) {
+		t.Fatalf("docs/install-archive.md does not contain exact Mac verification command:\n%s", docMacVerifyCmd)
+	}
+	if !strings.Contains(string(docBytes), "`xs-vX.Y.Z-darwin-arm64.tar.gz: OK`") {
+		t.Fatal("docs/install-archive.md does not state that the Mac last line must read `xs-vX.Y.Z-darwin-arm64.tar.gz: OK`")
 	}
 
 	verifyCmdFor := func(archive string) string {
 		return strings.ReplaceAll(docVerifyCmd, "xs-vX.Y.Z-linux-ARCH.tar.gz", archive)
+	}
+	macVerifyCmdFor := func(archive string) string {
+		return strings.ReplaceAll(docMacVerifyCmd, "xs-vX.Y.Z-darwin-arm64.tar.gz", archive)
 	}
 	lastLine := func(s string) string {
 		trimmed := strings.TrimSpace(s)
@@ -845,6 +859,11 @@ func TestSignatureAndChecksums(t *testing.T) {
 		if got, want := lastLine(stdout), artifact+": OK"; got != want {
 			t.Fatalf("last stdout line for %s = %q, want %q", artifact, got, want)
 		}
+	}
+	if stdout, stderr, err := runCmd(t, outDir, nil, "sh", "-c", macVerifyCmdFor("xs-v0.1.0-darwin-arm64.tar.gz")); err != nil {
+		t.Fatalf("Mac verify command failed on valid release: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
+	} else if got, want := lastLine(stdout), "xs-v0.1.0-darwin-arm64.tar.gz: OK"; got != want {
+		t.Fatalf("Mac last stdout line = %q, want %q", got, want)
 	}
 
 	// Single archive copy must pass when naming that archive.
@@ -922,6 +941,30 @@ func TestSignatureAndChecksums(t *testing.T) {
 	}
 	if _, _, err := runCmd(t, outDir, nil, "sh", "-c", verifyCmdFor("xs-v0.1.0-linux-amd64.tar.gz")); err == nil {
 		t.Fatal("expected verify command to fail when one byte of SHA256SUMS is changed")
+	}
+	if _, _, err := runCmd(t, outDir, nil, "sh", "-c", macVerifyCmdFor("xs-v0.1.0-darwin-arm64.tar.gz")); err == nil {
+		t.Fatal("expected Mac verify command to fail when one byte of SHA256SUMS is changed")
+	}
+
+	// Restore SHA256SUMS, then change one byte of the Mac archive.
+	if err := os.WriteFile(sumsPath, origSums, 0o644); err != nil {
+		t.Fatalf("restore SHA256SUMS: %v", err)
+	}
+	macArchivePath := filepath.Join(outDir, "xs-v0.1.0-darwin-arm64.tar.gz")
+	origMacArchive, err := os.ReadFile(macArchivePath)
+	if err != nil {
+		t.Fatalf("read Mac archive: %v", err)
+	}
+	tamperedMacArchive := slices.Clone(origMacArchive)
+	tamperedMacArchive[len(tamperedMacArchive)/2] ^= 0x01
+	if err := os.WriteFile(macArchivePath, tamperedMacArchive, 0o644); err != nil {
+		t.Fatalf("write tampered Mac archive: %v", err)
+	}
+	if _, _, err := runCmd(t, outDir, nil, "sh", "-c", macVerifyCmdFor("xs-v0.1.0-darwin-arm64.tar.gz")); err == nil {
+		t.Fatal("expected Mac verify command to fail when one byte of Mac archive is changed")
+	}
+	if err := os.WriteFile(macArchivePath, origMacArchive, 0o644); err != nil {
+		t.Fatalf("restore Mac archive: %v", err)
 	}
 }
 
@@ -1970,5 +2013,529 @@ func TestInstallDarwinArchCheck(t *testing.T) {
 				t.Fatalf("xs version = %q, want xs v0.1.0", verOut)
 			}
 		})
+	}
+}
+
+func TestMacDocsPages(t *testing.T) {
+	root := repoRoot(t)
+	readPage := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(data)
+	}
+
+	// Done-when #2: no stale Linux-only wording across README, CONTRIBUTING, and docs/*.md.
+	staleRe := regexp.MustCompile(`(?i)mac version is next|only works on linux|linux only`)
+	docFiles, err := filepath.Glob(filepath.Join(root, "docs", "*.md"))
+	if err != nil {
+		t.Fatalf("glob docs/*.md: %v", err)
+	}
+	checkStale := append([]string{
+		filepath.Join(root, "README.md"),
+		filepath.Join(root, "CONTRIBUTING.md"),
+	}, docFiles...)
+	for _, fullPath := range checkStale {
+		data, err := os.ReadFile(fullPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", fullPath, err)
+		}
+		rel, _ := filepath.Rel(root, fullPath)
+		for i, line := range strings.Split(string(data), "\n") {
+			if match := staleRe.FindString(line); match != "" {
+				t.Errorf("%s:%d contains stale phrase %q: %s", rel, i+1, match, line)
+			}
+		}
+	}
+
+	// Check documented launchd names against internal/timer/launchd.go.
+	launchdSrc := readPage(filepath.Join("internal", "timer", "launchd.go"))
+	for _, wantConst := range []string{
+		`launchdLabel       = "xs-collect"`,
+		`launchdPlist       = "xs-collect.plist"`,
+		`launchdLog         = "xs-collect.log"`,
+	} {
+		if !strings.Contains(launchdSrc, wantConst) {
+			t.Errorf("internal/timer/launchd.go no longer defines %q; update docs and TestMacDocsPages", wantConst)
+		}
+	}
+
+	// Done-when #1: every systemctl, journalctl, and sha256sum line in install, guide, and
+	// for-your-ai must have the paired Mac command in the same section within 12 lines.
+	const (
+		macBootout = "launchctl bootout gui/$(id -u)/xs-collect"
+		macRm      = "rm -f ~/Library/LaunchAgents/xs-collect.plist ~/Library/Logs/xs-collect.log"
+		macPrint   = "launchctl print gui/$(id -u)/xs-collect"
+		macTail    = "tail -n 20 ~/Library/Logs/xs-collect.log"
+	)
+	linuxToolRe := regexp.MustCompile(`systemctl|journalctl|sha256sum`)
+	for _, rel := range []string{"docs/install.md", "docs/guide.md", "docs/for-your-ai.md"} {
+		lines := strings.Split(readPage(rel), "\n")
+		for i, line := range lines {
+			if !linuxToolRe.MatchString(line) {
+				continue
+			}
+			// Collect the surrounding window within the same "## " section.
+			start := i
+			for start > 0 && i-start < 12 && !strings.HasPrefix(lines[start-1], "## ") {
+				start--
+			}
+			end := i
+			for end < len(lines)-1 && end-i < 12 && !strings.HasPrefix(lines[end+1], "## ") {
+				end++
+			}
+			window := strings.Join(lines[start:end+1], "\n")
+
+			var wantMac []string
+			switch {
+			case strings.Contains(line, "sha256sum -c"):
+				wantMac = []string{"shasum -a 256 -c"}
+			case strings.Contains(line, "sha256sum"):
+				wantMac = []string{"shasum"}
+			case strings.Contains(line, "systemctl --user disable"), strings.Contains(line, "systemctl --user daemon-reload"):
+				wantMac = []string{macBootout, macRm}
+			case strings.Contains(line, "systemctl --user status"):
+				wantMac = []string{macPrint}
+			case strings.Contains(line, "journalctl"):
+				wantMac = []string{macTail}
+			default:
+				if !strings.Contains(window, "launchctl") && !strings.Contains(window, macTail) && !strings.Contains(window, "shasum") {
+					t.Errorf("%s:%d names Linux tool without a nearby Mac command: %s", rel, i+1, line)
+				}
+				continue
+			}
+			for _, want := range wantMac {
+				if !strings.Contains(window, want) {
+					t.Errorf("%s:%d missing paired Mac command %q nearby for: %s", rel, i+1, want, line)
+				}
+			}
+		}
+	}
+
+	section := func(doc, heading string) string {
+		t.Helper()
+		idx := strings.Index(doc, heading)
+		if idx < 0 {
+			t.Fatalf("missing heading %q", heading)
+		}
+		rest := doc[idx+len(heading):]
+		if next := strings.Index(rest, "\n## "); next >= 0 {
+			return rest[:next]
+		}
+		return rest
+	}
+
+	// What #1: README.md.
+	readme := readPage("README.md")
+	for _, want := range []string{
+		"For Linux, and for Macs with Apple silicon.",
+		"[Porting it to another system](CONTRIBUTING.md#porting-it-to-another-system)",
+		"brew install cy130rg/tap/xs && xs setup",
+	} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("README.md missing %q", want)
+		}
+	}
+
+	// What #2 and #3: docs/install.md and docs/install-archive.md.
+	install := readPage("docs/install.md")
+	for _, want := range []string{
+		"On Linux (`amd64` and `arm64`) and on Macs with Apple silicon:",
+		macBootout,
+		macRm,
+	} {
+		if !strings.Contains(install, want) {
+			t.Errorf("docs/install.md missing %q", want)
+		}
+	}
+	if strings.Contains(strings.ToLower(install), "never asks about documents") {
+		t.Error("docs/install.md must not claim macOS never asks about Documents, Desktop, or Downloads")
+	}
+
+	installArchive := readPage("docs/install-archive.md")
+	for _, want := range []string{
+		"xs-vX.Y.Z-darwin-arm64.tar.gz",
+		"fetch it with `curl` as shown, because macOS may block a file downloaded in the browser.",
+		"`xs` isn't tested on Intel Macs; you can [build it from the source](#build-it-from-the-source) there.",
+		"tar -xzf xs-vX.Y.Z-darwin-arm64.tar.gz -C xs-vX.Y.Z",
+	} {
+		if !strings.Contains(installArchive, want) {
+			t.Errorf("docs/install-archive.md missing %q", want)
+		}
+	}
+	if strings.Contains(strings.ToLower(installArchive), "never asks about documents") {
+		t.Error("docs/install-archive.md must not claim macOS never asks about Documents, Desktop, or Downloads")
+	}
+
+	// What #4: docs/guide.md.
+	guide := readPage("docs/guide.md")
+	collectingSec := section(guide, "## Is it still collecting?")
+	if !strings.Contains(collectingSec, "On a Mac, the timer doesn't run on time while the Mac sleeps and catches up afterwards.") {
+		t.Error("docs/guide.md 'Is it still collecting?' missing Mac sleep catch-up sentence")
+	}
+	var timerRow string
+	for _, line := range strings.Split(guide, "\n") {
+		if strings.Contains(line, "| `No supported timer on this system` |") {
+			timerRow = line
+			break
+		}
+	}
+	if timerRow == "" {
+		t.Fatal("docs/guide.md missing 'No supported timer on this system' table row")
+	}
+	for _, want := range []string{"own screen", "ssh", "run `xs setup` again in a terminal on that screen"} {
+		if !strings.Contains(timerRow, want) {
+			t.Errorf("docs/guide.md timer row missing %q: %s", want, timerRow)
+		}
+	}
+	for _, want := range []string{macPrint, macTail} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("docs/guide.md missing %q", want)
+		}
+	}
+
+	// What #4: docs/for-your-ai.md.
+	forAI := readPage("docs/for-your-ai.md")
+	for _, want := range []string{
+		macPrint,
+		macTail,
+		"with the message from the journal (on a Mac, the log).",
+	} {
+		if !strings.Contains(forAI, want) {
+			t.Errorf("docs/for-your-ai.md missing %q", want)
+		}
+	}
+
+	// What #5: CONTRIBUTING.md.
+	contributing := readPage("CONTRIBUTING.md")
+	portingSec := section(contributing, "## Porting It to Another System")
+	for _, want := range []string{
+		"`xs` works on Linux and on Macs with Apple silicon.",
+		"other systems, such as Windows",
+		"`internal/timer/launchd.go`",
+	} {
+		if !strings.Contains(portingSec, want) {
+			t.Errorf("CONTRIBUTING.md porting section missing %q", want)
+		}
+	}
+	if !strings.Contains(contributing, "CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./...") {
+		t.Error("CONTRIBUTING.md missing darwin/arm64 build check command")
+	}
+}
+
+func TestInstallPagesSplit(t *testing.T) {
+	root := repoRoot(t)
+	readPage := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(data)
+	}
+	section := func(doc, heading string) string {
+		t.Helper()
+		idx := strings.Index(doc, "\n"+heading+"\n")
+		if idx < 0 {
+			if strings.HasPrefix(doc, heading+"\n") {
+				idx = 0
+			} else {
+				t.Fatalf("missing heading %q", heading)
+			}
+		} else {
+			idx++
+		}
+		rest := doc[idx+len(heading):]
+		if next := strings.Index(rest, "\n## "); next >= 0 {
+			return rest[:next]
+		}
+		return rest
+	}
+	headingSlugs := func(content string) map[string]bool {
+		slugs := make(map[string]bool)
+		seen := make(map[string]int)
+		inFence := false
+		for _, line := range strings.Split(content, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+				inFence = !inFence
+				continue
+			}
+			if inFence || !strings.HasPrefix(line, "#") {
+				continue
+			}
+			level := 0
+			for level < len(line) && line[level] == '#' {
+				level++
+			}
+			if level == 0 || level >= len(line) || line[level] != ' ' {
+				continue
+			}
+			text := strings.TrimSpace(line[level+1:])
+			var b strings.Builder
+			for _, r := range strings.ToLower(text) {
+				switch {
+				case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
+					b.WriteRune(r)
+				case r == ' ':
+					b.WriteByte('-')
+				}
+			}
+			slug := b.String()
+			if n := seen[slug]; n > 0 {
+				seen[slug] = n + 1
+				slug = fmt.Sprintf("%s-%d", slug, n)
+			} else {
+				seen[slug] = 1
+			}
+			slugs[slug] = true
+		}
+		return slugs
+	}
+
+	install := readPage("docs/install.md")
+	installArchive := readPage("docs/install-archive.md")
+	releasing := readPage("docs/releasing.md")
+	readme := readPage("README.md")
+	contributing := readPage("CONTRIBUTING.md")
+	guide := readPage("docs/guide.md")
+	forAI := readPage("docs/for-your-ai.md")
+
+	// Done-when #1 & What #1: docs/install.md order, first command, and restricted lines.
+	var installHeadings []string
+	for _, line := range strings.Split(install, "\n") {
+		if strings.HasPrefix(line, "## ") {
+			installHeadings = append(installHeadings, line)
+		}
+	}
+	wantHeadings := []string{
+		"## Homebrew",
+		"## Debian and Ubuntu",
+		"## Set it up, and tell your AI",
+		"## Remove",
+		"## Other ways",
+	}
+	if !slices.Equal(installHeadings, wantHeadings) {
+		t.Fatalf("docs/install.md headings = %q, want %q", installHeadings, wantHeadings)
+	}
+
+	firstBlockStart := strings.Index(install, "```sh\n")
+	if firstBlockStart < 0 {
+		t.Fatal("docs/install.md has no ```sh code block")
+	}
+	rest := install[firstBlockStart+len("```sh\n"):]
+	firstBlockEnd := strings.Index(rest, "\n```")
+	if firstBlockEnd < 0 {
+		t.Fatal("docs/install.md has unclosed first ```sh code block")
+	}
+	firstLines := strings.Split(strings.TrimSpace(rest[:firstBlockEnd]), "\n")
+	if len(firstLines) < 1 || strings.TrimSpace(firstLines[0]) != "brew install cy130rg/tap/xs" {
+		t.Fatalf("first command in docs/install.md = %q, want %q", firstLines, "brew install cy130rg/tap/xs")
+	}
+
+	const debCurlLine = "curl -fLO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs_ARCH.deb"
+	restrictedRe := regexp.MustCompile(`\b(curl|ssh-keygen|tar)\b`)
+	for i, line := range strings.Split(install, "\n") {
+		if restrictedRe.MatchString(line) && strings.TrimSpace(line) != debCurlLine {
+			t.Errorf("docs/install.md:%d has disallowed curl/ssh-keygen/tar line: %s", i+1, line)
+		}
+	}
+
+	otherWays := section(install, "## Other ways")
+	for _, want := range []string{"(install-archive.md)", "(install-archive.md#build-it-from-the-source)"} {
+		if !strings.Contains(otherWays, want) {
+			t.Errorf("docs/install.md ## Other ways missing %q", want)
+		}
+	}
+
+	// Done-when #2: every command from the original docs/install.md is in one of the three pages.
+	combined := install + "\n" + installArchive + "\n" + releasing
+	origCommands := []string{
+		"brew install cy130rg/tap/xs",
+		"xs setup",
+		debCurlLine,
+		"sudo apt install ./xs_ARCH.deb",
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs-signers",
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs-vX.Y.Z-linux-ARCH.tar.gz",
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs-vX.Y.Z-darwin-arm64.tar.gz",
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/SHA256SUMS",
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/SHA256SUMS.sig",
+		"ssh-keygen -Y verify -f xs-signers -I xs -n xs-release -s SHA256SUMS.sig < SHA256SUMS && grep ' xs-vX.Y.Z-linux-ARCH.tar.gz$' SHA256SUMS | sha256sum -c",
+		"ssh-keygen -Y verify -f xs-signers -I xs -n xs-release -s SHA256SUMS.sig < SHA256SUMS && grep ' xs-vX.Y.Z-darwin-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c",
+		"mkdir xs-vX.Y.Z",
+		"tar -xzf xs-vX.Y.Z-linux-ARCH.tar.gz -C xs-vX.Y.Z",
+		"tar -xzf xs-vX.Y.Z-darwin-arm64.tar.gz -C xs-vX.Y.Z",
+		"sh xs-vX.Y.Z/install.sh",
+		"~/.local/bin/xs version",
+		`export PATH="$HOME/.local/bin:$PATH"`,
+		"xs leave-out FOLDER",
+		"ls ~/.local/lib/xs",
+		"sh ~/.local/lib/xs/current/install.sh --use vX.Y.Z",
+		"systemctl --user disable --now xs-collect.timer",
+		"rm -f ~/.config/systemd/user/xs-collect.timer ~/.config/systemd/user/xs-collect.service",
+		"systemctl --user daemon-reload",
+		"launchctl bootout gui/$(id -u)/xs-collect",
+		"rm -f ~/Library/LaunchAgents/xs-collect.plist ~/Library/Logs/xs-collect.log",
+		"rm -f ~/.local/bin/xs",
+		"rm -rf ~/.local/lib/xs",
+		"rm -rf ~/.config/xs ~/.local/share/xs",
+		"git clone https://github.com/Cy130rg/xs && cd xs",
+		"CGO_ENABLED=0 go build -o ~/.local/bin/xs ./cmd/xs",
+		"go run ./scripts/release -version vX.Y.Z -out ./dist",
+		"ssh-keygen -Y sign -n xs-release -f KEY SHA256SUMS",
+	}
+	for _, cmdLine := range origCommands {
+		if !strings.Contains(combined, cmdLine) {
+			t.Errorf("command missing from install.md, install-archive.md, and releasing.md: %s", cmdLine)
+		}
+	}
+
+	// What #3 & #4: releasing.md, CONTRIBUTING.md, and releaseDocPages membership.
+	for _, want := range []string{"# Releasing (for maintainers)", "## When a signing key is lost"} {
+		if !strings.Contains(releasing, want) {
+			t.Errorf("docs/releasing.md missing %q", want)
+		}
+	}
+	if !strings.Contains(contributing, "](docs/releasing.md)") {
+		t.Error("CONTRIBUTING.md does not link to docs/releasing.md")
+	}
+	if !slices.Contains(releaseDocPages, "docs/install-archive.md") {
+		t.Error("releaseDocPages must include docs/install-archive.md")
+	}
+	if slices.Contains(releaseDocPages, "docs/releasing.md") {
+		t.Error("releaseDocPages must not include docs/releasing.md")
+	}
+	for _, page := range releaseDocPages {
+		if !strings.HasSuffix(page, ".md") {
+			continue
+		}
+		for _, dest := range extractMarkdownLinks(readPage(page)) {
+			if strings.Contains(dest, "releasing.md") {
+				t.Errorf("shipped page %s links to releasing.md: %s", page, dest)
+			}
+		}
+	}
+
+	// What #5: references in README.md, docs/for-your-ai.md, and docs/guide.md.
+	if !strings.Contains(readme, "](docs/install.md)") || !strings.Contains(readme, "](docs/install-archive.md)") {
+		t.Error("README.md must link to both docs/install.md and docs/install-archive.md")
+	}
+	if !strings.Contains(forAI, "`install.md`") || !strings.Contains(forAI, "`install-archive.md`") {
+		t.Error("docs/for-your-ai.md must reference both install.md and install-archive.md")
+	}
+	if !strings.Contains(guide, "](install.md)") {
+		t.Error("docs/guide.md must link to install.md")
+	}
+
+	// Done-when #3: every relative/fragment link from and to the three pages points to an existing file and heading.
+	pagesToCheck := []struct {
+		rel      string
+		onlyRefs bool
+	}{
+		{rel: "docs/install.md"},
+		{rel: "docs/install-archive.md"},
+		{rel: "docs/releasing.md"},
+		{rel: "README.md", onlyRefs: true},
+		{rel: "CONTRIBUTING.md", onlyRefs: true},
+		{rel: "docs/guide.md", onlyRefs: true},
+	}
+	targets := map[string]bool{
+		"docs/install.md":         true,
+		"docs/install-archive.md": true,
+		"docs/releasing.md":       true,
+	}
+	for _, p := range pagesToCheck {
+		content := readPage(p.rel)
+		for _, dest := range extractMarkdownLinks(content) {
+			if dest == "" || urlSchemePattern.MatchString(dest) {
+				continue
+			}
+			filePart, fragment, hasFrag := strings.Cut(dest, "#")
+			var resolved string
+			if filePart == "" {
+				resolved = p.rel
+			} else {
+				resolved = path.Clean(path.Join(path.Dir(p.rel), filePart))
+			}
+			if p.onlyRefs && !targets[resolved] {
+				continue
+			}
+			targetData, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(resolved)))
+			if err != nil {
+				t.Errorf("%s: link %q -> %s does not exist: %v", p.rel, dest, resolved, err)
+				continue
+			}
+			if hasFrag && fragment != "" {
+				if !headingSlugs(string(targetData))[fragment] {
+					t.Errorf("%s: link %q -> heading #%s not found in %s", p.rel, dest, fragment, resolved)
+				}
+			}
+		}
+	}
+
+	// Done-when #4 & What #6: Mac block and Linux block stand apart with every step in order.
+	checkOrder := func(name, block string, steps []string) {
+		t.Helper()
+		pos := -1
+		for _, step := range steps {
+			idx := strings.Index(block, step)
+			if idx < 0 {
+				t.Errorf("%s missing step: %s", name, step)
+				continue
+			}
+			if idx <= pos {
+				t.Errorf("%s step out of order: %s", name, step)
+			}
+			pos = idx
+		}
+	}
+
+	macBlock := section(installArchive, "## Mac (Apple silicon)")
+	checkOrder("docs/install-archive.md Mac block", macBlock, []string{
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs-signers",
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs-vX.Y.Z-darwin-arm64.tar.gz",
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/SHA256SUMS",
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/SHA256SUMS.sig",
+		"ssh-keygen -Y verify -f xs-signers -I xs -n xs-release -s SHA256SUMS.sig < SHA256SUMS && grep ' xs-vX.Y.Z-darwin-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c",
+		"mkdir xs-vX.Y.Z",
+		"tar -xzf xs-vX.Y.Z-darwin-arm64.tar.gz -C xs-vX.Y.Z",
+		"sh xs-vX.Y.Z/install.sh",
+		"~/.local/bin/xs version",
+	})
+	macLower := strings.ToLower(macBlock)
+	for _, forbidden := range []string{"linux", "systemctl", "journalctl", ".deb", "red hat"} {
+		if strings.Contains(macLower, forbidden) {
+			t.Errorf("docs/install-archive.md Mac block contains Linux text %q", forbidden)
+		}
+	}
+	macLinuxToolRe := regexp.MustCompile(`\b(sha256sum|apt|dpkg)\b`)
+	if match := macLinuxToolRe.FindString(macLower); match != "" {
+		t.Errorf("docs/install-archive.md Mac block contains Linux tool %q", match)
+	}
+	for _, forbidden := range []string{"ARCH", "amd64"} {
+		if strings.Contains(macBlock, forbidden) {
+			t.Errorf("docs/install-archive.md Mac block contains Linux text %q", forbidden)
+		}
+	}
+
+	linuxBlock := section(installArchive, "## Linux")
+	checkOrder("docs/install-archive.md Linux block", linuxBlock, []string{
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs-signers",
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs-vX.Y.Z-linux-ARCH.tar.gz",
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/SHA256SUMS",
+		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/SHA256SUMS.sig",
+		"ssh-keygen -Y verify -f xs-signers -I xs -n xs-release -s SHA256SUMS.sig < SHA256SUMS && grep ' xs-vX.Y.Z-linux-ARCH.tar.gz$' SHA256SUMS | sha256sum -c",
+		"mkdir xs-vX.Y.Z",
+		"tar -xzf xs-vX.Y.Z-linux-ARCH.tar.gz -C xs-vX.Y.Z",
+		"sh xs-vX.Y.Z/install.sh",
+		"~/.local/bin/xs version",
+	})
+	linuxLower := strings.ToLower(linuxBlock)
+	for _, forbidden := range []string{"darwin", "shasum"} {
+		if strings.Contains(linuxLower, forbidden) {
+			t.Errorf("docs/install-archive.md Linux block contains Mac text %q", forbidden)
+		}
 	}
 }

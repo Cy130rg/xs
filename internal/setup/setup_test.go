@@ -177,7 +177,7 @@ func TestRunGitCheckoutRefusal(t *testing.T) {
 		for _, place := range []string{"same", "two_above", "via_symlink", "nonexistent_in_checkout"} {
 			t.Run(kind+"_"+place, func(t *testing.T) {
 				home := testkit.Env(t)
-				base := t.TempDir()
+				base := testkit.TempDir(t)
 				repo := filepath.Join(base, "repo")
 				if err := os.MkdirAll(repo, 0o700); err != nil {
 					t.Fatal(err)

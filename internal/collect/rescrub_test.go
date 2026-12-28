@@ -540,7 +540,7 @@ func (c *countingSource) Parse(ctx context.Context, it source.Item, open source.
 func TestRulesMovedRebuildsWithoutRescrub(t *testing.T) {
 	fastPBKDF2(t)
 	ctx := context.Background()
-	root := t.TempDir()
+	root := testkit.TempDir(t)
 	dataDir := filepath.Join(root, "data")
 	a := filepath.Join(root, "a")
 	b := filepath.Join(root, "b")

@@ -73,7 +73,7 @@ xs: last complete collect: 03-02 10:29 (4m ago); the newest one did not finish. 
 xs: last complete collect: 03-02 09:14 (26h ago). Run xs collect to see why.
 ```
 
-**Take that line seriously.** Searches go on working with the old sessions, so nothing else tells you. If the computer was off or you weren't logged in, it is fine again within 15 minutes.
+**Take that line seriously.** Searches go on working with the old sessions, so nothing else tells you. If the computer was off or you weren't logged in, it is fine again within 15 minutes. On a Mac, the timer doesn't run on time while the Mac sleeps and catches up afterwards.
 
 ## When something is wrong
 
@@ -90,15 +90,29 @@ xs: last complete collect: 03-02 09:14 (26h ago). Run xs collect to see why.
 | `parse settings ...: unknown field` or `unexpected EOF` | a typing error in the settings file, or a setting that a newer version knows | the message names the word; correct it or take it out |
 | `file is not a database` | the search index is damaged, for instance by a full disk | `xs rebuild`. It makes the index again from `xs`'s own copies |
 | `this index was made by a newer xs` | you went back to an older version, or the index file is damaged | go forward to the newer version again; if you never had a newer one, `xs rebuild` |
-| `No supported timer on this system` | no systemd | run `xs collect` every 15 minutes yourself, for example with cron |
+| `No supported timer on this system` | on Linux, no systemd; on a Mac, `xs setup` ran without a login on the Mac's own screen, over ssh for example | on Linux, run `xs collect` every 15 minutes yourself, for example with cron; on a Mac, run `xs setup` again in a terminal on that screen |
 | a new version misbehaves | | go back: `sh ~/.local/lib/xs/current/install.sh --use vX.Y.Z` with the version you had. If that one complains about a setting, take the new setting out |
 
-Still stuck? These three show the state of things:
+Still stuck? These three show the state of things.
+
+On both systems:
 
 ```sh
 xs where
+```
+
+On Linux:
+
+```sh
 systemctl --user status xs-collect.timer
 journalctl --user -u xs-collect.service -n 20
+```
+
+On a Mac:
+
+```sh
+launchctl print gui/$(id -u)/xs-collect
+tail -n 20 ~/Library/Logs/xs-collect.log
 ```
 
 Give the output to your AI, or put it on the issue page. **Look through it first:** it can hold names of your folders.

@@ -224,7 +224,7 @@ func TestRunTwoSourcesPartialFailureGrowthAndPack(t *testing.T) {
 func TestRunForgottenAndLeftOutCases(t *testing.T) {
 	fastPBKDF2(t)
 	ctx := context.Background()
-	root := t.TempDir()
+	root := testkit.TempDir(t)
 	dataDir := filepath.Join(root, "data")
 	dirKey := "madeup-dir-lantern-829104"
 	secretFile := filepath.Join(root, "secrets.txt")

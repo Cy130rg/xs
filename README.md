@@ -6,13 +6,15 @@ It remembers what you and your AI did, whichever AI you use next: Claude Code, a
 
 ## Install
 
-For Linux; a Mac version is next.
+For Linux, and for Macs with Apple silicon.
 
 Homebrew:
 
 ```sh
 brew install cy130rg/tap/xs && xs setup
 ```
+
+The first time, Homebrew asks whether to trust this formula; answer `y`.
 
 Debian and Ubuntu:
 
@@ -21,7 +23,7 @@ curl -fLO https://github.com/Cy130rg/xs/releases/latest/download/xs_amd64.deb
 sudo apt install ./xs_amd64.deb && xs setup
 ```
 
-`xs setup` asks before it changes anything. [Other ways to install, arm64, updates, removing](docs/install.md)
+`xs setup` asks before it changes anything. [Install details, arm64, updates, removing](docs/install.md), or [install from the archive or the source](docs/install-archive.md).
 
 ![Three questions about past work, each answered by one xs search in a terminal.](docs/xs.gif)
 
@@ -47,7 +49,7 @@ Known kinds of passwords and keys are taken out before anything is saved, but so
 - [Keeping secrets out](docs/secrets.md)
 - [Adding another AI tool](docs/worker-format.md)
 - [How it works](docs/ARCHITECTURE.md) and [contributing](CONTRIBUTING.md)
-- [Linux only today: porting it to another system](CONTRIBUTING.md#porting-it-to-another-system)
+- [Porting it to another system](CONTRIBUTING.md#porting-it-to-another-system)
 
 All our tools: [cy130rg.com](https://cy130rg.com). Bugs and questions: [issues](https://github.com/Cy130rg/xs/issues). Security problems: [report privately](https://github.com/Cy130rg/xs/security/advisories/new).
 

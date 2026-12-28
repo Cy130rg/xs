@@ -34,7 +34,7 @@ xs recent --since 3d                  the latest sessions in this folder
 
 ## Setup
 
-If `xs` isn't installed, the steps are in `install.md` beside this page; the person should check the signature themselves. Then:
+If `xs` isn't installed, the steps are in `install.md` beside this page (or `install-archive.md` for the archive, where the person should check the signature themselves). Then:
 
 1. Ask which folders should stay out, such as private notes or a client's work. For each one: `xs leave-out FOLDER`. Do this before the first collect.
 2. The person runs `xs setup` in a terminal window of its own, reads what it says, and types `yes`. Don't type it for them, and don't tell them to run it with `!` in your session: there is no terminal there, so it takes no `yes`.
@@ -48,8 +48,8 @@ If `xs` isn't installed, the steps are in `install.md` beside this page; the per
 Read the message first: `xs` names the file or the setting it means. The person's guide has the table, `guide.md` beside this page, "When something is wrong". In short:
 
 1. `xs where` shows the program, the settings and the data.
-2. `systemctl --user status xs-collect.timer` and `journalctl --user -u xs-collect.service -n 20` show whether it collects.
-3. An old "last complete collect" means that collecting fails. Say so to the person, with the message from the journal. Never answer as if the data were current.
+2. On Linux, `systemctl --user status xs-collect.timer` and `journalctl --user -u xs-collect.service -n 20` show whether it collects; on a Mac, `launchctl print gui/$(id -u)/xs-collect` and `tail -n 20 ~/Library/Logs/xs-collect.log`.
+3. An old "last complete collect" means that collecting fails. Say so to the person, with the message from the journal (on a Mac, the log). Never answer as if the data were current.
 4. `file is not a database`: `xs rebuild` makes the index again from its own copies. Ask first. Nothing is lost by it.
 
 Never delete anything in the data folder by hand, and never take a line out of `secret_files` to make an error go away: that line keeps a password out of the copies.

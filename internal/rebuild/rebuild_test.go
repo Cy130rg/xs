@@ -201,7 +201,7 @@ func (r rawTestSrc) Parse(context.Context, source.Item, source.Opener) ([]core.S
 
 func TestRunRealStoreAndIdempotent(t *testing.T) {
 	ctx := context.Background()
-	root := t.TempDir()
+	root := testkit.TempDir(t)
 	dataDir := filepath.Join(root, "data")
 	claudeRoot := filepath.Join(root, "claude-projects")
 	goneRoot := filepath.Join(root, "gone-projects")
@@ -433,7 +433,7 @@ func TestRunScrubsLateAddedSecretAndGuess(t *testing.T) {
 
 func TestSessionsRoomWithoutCwd(t *testing.T) {
 	ctx := context.Background()
-	root := t.TempDir()
+	root := testkit.TempDir(t)
 	dataDir := filepath.Join(root, "data")
 	roomRoot := filepath.Join(root, "rooms")
 	roomAlpha := filepath.Join(roomRoot, "alpha")
@@ -1631,7 +1631,7 @@ func TestItemLeftOutReturn(t *testing.T) {
 
 func TestSessionsFollowsMovedFoldersForEmptyRoom(t *testing.T) {
 	ctx := context.Background()
-	root := t.TempDir()
+	root := testkit.TempDir(t)
 	dataDir := filepath.Join(root, "data")
 	a := filepath.Join(root, "a")
 	b := filepath.Join(root, "b")

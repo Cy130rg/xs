@@ -9,6 +9,38 @@ import (
 	"time"
 )
 
+func TestTempDir(t *testing.T) {
+	outer := t.TempDir()
+	realDir := filepath.Join(outer, "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", realDir, err)
+	}
+	linkDir := filepath.Join(outer, "lnk")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatalf("symlink %s -> %s: %v", linkDir, realDir, err)
+	}
+	t.Setenv("TMPDIR", linkDir)
+	t.Setenv("GOTMPDIR", linkDir)
+
+	t.Run("resolves_symlink_tmpdir", func(t *testing.T) {
+		got := TempDir(t)
+		want, err := filepath.EvalSymlinks(got)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(%s): %v", got, err)
+		}
+		if got != want {
+			t.Fatalf("TempDir() = %q, want resolved %q", got, want)
+		}
+		wantPrefix, err := filepath.EvalSymlinks(realDir)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(%s): %v", realDir, err)
+		}
+		if !strings.HasPrefix(got, wantPrefix+string(filepath.Separator)) {
+			t.Fatalf("TempDir() = %q, want prefix %q", got, wantPrefix+string(filepath.Separator))
+		}
+	})
+}
+
 func TestEnv(t *testing.T) {
 	home := Env(t)
 	if got := os.Getenv("HOME"); got != home {

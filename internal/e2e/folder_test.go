@@ -137,7 +137,7 @@ func assertJSONHasFolderNoLegacyKey(t *testing.T, label, raw string) {
 func TestFolderWordingNoLegacyWord(t *testing.T) {
 	bin := buildXSBinary(t)
 	home, settingsDir, _, env := newXSEnv(t)
-	base := t.TempDir()
+	base := testkit.TempDir(t)
 	claudeDir := filepath.Join(t.TempDir(), "claude-projects")
 	alpha := filepath.Join(base, "alpha")
 	empty := filepath.Join(base, "empty")

@@ -16,6 +16,7 @@ import (
 	"xs/internal/index"
 	"xs/internal/leaveout"
 	"xs/internal/lock"
+	"xs/internal/testkit"
 )
 
 func loadNY(t *testing.T) *time.Location {
@@ -181,7 +182,7 @@ func openTestIndex(t *testing.T, sessions []core.Session) *index.DB {
 func TestWithRoom(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
-	tmp := t.TempDir()
+	tmp := testkit.TempDir(t)
 	repoDir := filepath.Join(tmp, "repo")
 	subDir := filepath.Join(repoDir, "sub")
 	otherDir := filepath.Join(tmp, "empty-room")

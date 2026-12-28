@@ -129,7 +129,7 @@ func TestLeaveOutMarkers(t *testing.T) {
 				return runXSIn(t, binPath, home, xsEnv, args...)
 			}
 
-			root := t.TempDir()
+			root := testkit.TempDir(t)
 			premarked := filepath.Join(root, "premarked")
 			cobalt := filepath.Join(root, "cobalt")
 			other := filepath.Join(root, "other")

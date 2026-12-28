@@ -51,6 +51,7 @@ var (
 		"docs/guide.md",
 		"docs/for-your-ai.md",
 		"docs/install.md",
+		"docs/install-archive.md",
 		"docs/settings.md",
 		"docs/privacy.md",
 		"docs/secrets.md",

@@ -11,16 +11,16 @@ answer everything.
 
 ## Porting It to Another System
 
-`xs` only works on Linux today. We're building the Mac version next, for Macs
-with Apple silicon.
+`xs` works on Linux and on Macs with Apple silicon.
 
-We don't plan a Windows version ourselves, but an AI coding tool can help you
-make one. Give it this repository and ask:
+We don't plan versions for other systems, such as Windows, ourselves, but an AI
+coding tool can help you make one. Give it this repository and ask:
 
 > Make `xs` work on Windows. What is missing: file locking (`internal/lock`),
 > safe file opening (`internal/fsx` and `internal/source/worker`), files that
 > only the user can read, a Task Scheduler timer next to
-> `internal/timer/systemd.go`, and an installer. Follow `CONTRIBUTING.md`.
+> `internal/timer/systemd.go` and `internal/timer/launchd.go`, and an installer.
+> Follow `CONTRIBUTING.md`.
 
 We haven't tried this. If you get it working, please share it.
 
@@ -55,3 +55,7 @@ We haven't tried this. If you get it working, please share it.
 5. **The SQLite database:** [internal/index/open.go](internal/index/open.go) —
    rollback journal, busy timeout, `0600` mode, both secure-delete settings,
    and a schema version check before the first write.
+
+## Releasing
+
+For maintainers: [docs/releasing.md](docs/releasing.md).

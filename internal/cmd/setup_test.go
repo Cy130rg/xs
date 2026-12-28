@@ -91,6 +91,7 @@ func TestSetupRefusalsAndArgs(t *testing.T) {
 
 	t.Run("data_dir_in_git_checkout", func(t *testing.T) {
 		home := testkit.Env(t)
+		t.Setenv("PATH", t.TempDir())
 		transcripts := testkit.Transcripts(t)
 		repo := filepath.Join(home, "repo")
 		if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o700); err != nil {
@@ -299,6 +300,9 @@ func TestSetupOffersToTellAI(t *testing.T) {
 	t.Run("yes_then_never_again", func(t *testing.T) {
 		claude, agy, grok := prep(t, true)
 		if err := os.WriteFile(claude, []byte("My rules."), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(claude, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		out, _ := run(t, "yes\nyes\n", tmfake.New(), ExitOK)
@@ -959,4 +963,410 @@ func TestPagesShowTheSetupLines(t *testing.T) {
 			t.Errorf("%s doesn't show the same lines for the AI's instructions file as xs setup", page)
 		}
 	}
+}
+
+func setBuildVersion(t *testing.T, v string) {
+	t.Helper()
+	orig := BuildVersion
+	BuildVersion = v
+	t.Cleanup(func() { BuildVersion = orig })
+}
+
+func TestSetupOtherXSInPATH(t *testing.T) {
+	ctx := context.Background()
+
+	prep := func(t *testing.T) (home, realExe, localLink string) {
+		t.Helper()
+		home = testkit.Env(t)
+		writeSettings(t, home, config.Config{
+			DataDir: filepath.Join(home, ".local", "share", "xs"),
+			Sources: []config.Source{{Name: "claude", Kind: "claude", Path: testkit.Transcripts(t)}},
+		})
+		realExe = filepath.Join(home, ".local", "lib", "xs", "v0.1.3", "xs")
+		localLink = filepath.Join(home, ".local", "bin", "xs")
+		for _, d := range []string{filepath.Dir(realExe), filepath.Dir(localLink)} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(realExe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realExe, localLink); err != nil {
+			t.Fatal(err)
+		}
+		setBuildVersion(t, "v0.1.3")
+		setProgramExecutable(t, func() (string, error) { return realExe, nil })
+		setArgs0(t, "xs")
+		return home, realExe, localLink
+	}
+
+	writeOther := func(t *testing.T, dir, marker string) string {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "xs")
+		script := "#!/bin/sh\necho ran > " + marker + "\n"
+		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	run := func(t *testing.T) string {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		if code := setupWithTimer(ctx, IO{In: strings.NewReader("yes\n"), Out: &out, Err: &errBuf}, nil, tmfake.New()); code != ExitOK {
+			t.Fatalf("code = %d, want %d\nout:\n%s\nerr:\n%s", code, ExitOK, out.String(), errBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Fatalf("unexpected stderr: %q", errBuf.String())
+		}
+		return out.String()
+	}
+
+	t.Run("other_after_running", func(t *testing.T) {
+		_, realExe, localLink := prep(t)
+		otherDir := filepath.Join(t.TempDir(), "usr", "bin")
+		marker := filepath.Join(t.TempDir(), "ran")
+		other := writeOther(t, otherDir, marker)
+		t.Setenv("PATH", strings.Join([]string{filepath.Dir(realExe), otherDir}, string(os.PathListSeparator)))
+
+		out := run(t)
+		want := fmt.Sprintf("There is another xs: %q. This one is %q, version v0.1.3. Keep only one: docs/install.md says how to remove the other.\n", other, localLink)
+		if !strings.HasPrefix(out, want) {
+			t.Fatalf("output did not start with %q:\n%s", want, out)
+		}
+		if got := strings.Count(out, "There is another xs:"); got != 1 {
+			t.Errorf("warning count = %d, want 1:\n%s", got, out)
+		}
+		if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("other xs was executed: stat err = %v", err)
+		}
+	})
+
+	t.Run("other_before_running", func(t *testing.T) {
+		_, realExe, localLink := prep(t)
+		otherDir := filepath.Join(t.TempDir(), "usr", "bin")
+		marker := filepath.Join(t.TempDir(), "ran")
+		other := writeOther(t, otherDir, marker)
+		setArgs0(t, realExe)
+		t.Setenv("PATH", strings.Join([]string{otherDir, filepath.Dir(realExe)}, string(os.PathListSeparator)))
+
+		out := run(t)
+		want := fmt.Sprintf("There is another xs: %q. This one is %q, version v0.1.3. Keep only one: docs/install.md says how to remove the other.\n", other, localLink)
+		if !strings.HasPrefix(out, want) {
+			t.Fatalf("output did not start with %q:\n%s", want, out)
+		}
+		if got := strings.Count(out, "There is another xs:"); got != 1 {
+			t.Errorf("warning count = %d, want 1:\n%s", got, out)
+		}
+		if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("other xs was executed: stat err = %v", err)
+		}
+	})
+
+	t.Run("link_to_running_and_duplicate_other_and_non_exec", func(t *testing.T) {
+		_, realExe, localLink := prep(t)
+		tmp := t.TempDir()
+		linkDir := filepath.Join(tmp, "linkdir")
+		nonExecDir := filepath.Join(tmp, "nonexec")
+		dirEntry := filepath.Join(tmp, "direntry")
+		danglingDir := filepath.Join(tmp, "dangling")
+		otherDir := filepath.Join(tmp, "usrbin")
+		otherAlias := filepath.Join(tmp, "bin")
+		for _, d := range []string{linkDir, nonExecDir, filepath.Join(dirEntry, "xs"), danglingDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(realExe, filepath.Join(linkDir, "xs")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nonExecDir, "xs"), []byte("not exec"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(tmp, "missing-target"), filepath.Join(danglingDir, "xs")); err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(tmp, "ran")
+		other := writeOther(t, otherDir, marker)
+		if err := os.Symlink(otherDir, otherAlias); err != nil {
+			t.Fatal(err)
+		}
+		pathEnv := strings.Join([]string{
+			linkDir,
+			nonExecDir,
+			dirEntry,
+			danglingDir,
+			otherDir,
+			otherAlias,
+			filepath.Dir(realExe),
+		}, string(os.PathListSeparator))
+		t.Setenv("PATH", pathEnv)
+
+		out := run(t)
+		want := fmt.Sprintf("There is another xs: %q. This one is %q, version v0.1.3. Keep only one: docs/install.md says how to remove the other.\n", other, localLink)
+		if !strings.HasPrefix(out, want) {
+			t.Fatalf("output did not start with %q:\n%s", want, out)
+		}
+		if got := strings.Count(out, "There is another xs:"); got != 1 {
+			t.Errorf("warning count = %d, want 1:\n%s", got, out)
+		}
+		for _, ignored := range []string{linkDir, nonExecDir, dirEntry, danglingDir, otherAlias} {
+			if strings.Contains(out, ignored) {
+				t.Errorf("output unexpectedly named %q:\n%s", ignored, out)
+			}
+		}
+		if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("other xs was executed: stat err = %v", err)
+		}
+	})
+
+	t.Run("two_other_binaries_in_path_order", func(t *testing.T) {
+		_, realExe, localLink := prep(t)
+		tmp := t.TempDir()
+		firstDir := filepath.Join(tmp, "first")
+		secondDir := filepath.Join(tmp, "second")
+		marker := filepath.Join(tmp, "ran")
+		first := writeOther(t, firstDir, marker)
+		second := writeOther(t, secondDir, marker)
+		t.Setenv("PATH", strings.Join([]string{firstDir, filepath.Dir(realExe), secondDir}, string(os.PathListSeparator)))
+
+		out := run(t)
+		want := fmt.Sprintf(
+			"There is another xs: %q. This one is %q, version v0.1.3. Keep only one: docs/install.md says how to remove the other.\n"+
+				"There is another xs: %q. This one is %q, version v0.1.3. Keep only one: docs/install.md says how to remove the other.\n",
+			first, localLink, second, localLink,
+		)
+		if !strings.HasPrefix(out, want) {
+			t.Fatalf("output did not start with %q:\n%s", want, out)
+		}
+		if got := strings.Count(out, "There is another xs:"); got != 2 {
+			t.Errorf("warning count = %d, want 2:\n%s", got, out)
+		}
+		if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("other xs was executed: stat err = %v", err)
+		}
+	})
+
+	t.Run("only_running_and_link_no_warning", func(t *testing.T) {
+		_, realExe, localLink := prep(t)
+		t.Setenv("PATH", strings.Join([]string{filepath.Dir(localLink), filepath.Dir(realExe)}, string(os.PathListSeparator)))
+
+		out := run(t)
+		if strings.Contains(out, "There is another xs:") {
+			t.Errorf("unexpected warning:\n%s", out)
+		}
+	})
+}
+
+func TestSetupAIGuidePathGone(t *testing.T) {
+	ctx := context.Background()
+	prep := func(t *testing.T, withAgy, homeGuide, shareGuide bool) (claude, agy, wantShareGuide string) {
+		t.Helper()
+		home := testkit.Env(t)
+		projects := filepath.Join(home, ".claude", "projects")
+		dirs := []string{filepath.Dir(projects)}
+		if withAgy {
+			dirs = append(dirs, filepath.Join(home, ".gemini", "antigravity-cli"))
+		}
+		for _, d := range dirs {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Rename(testkit.Transcripts(t), projects); err != nil {
+			t.Fatal(err)
+		}
+		prefix := filepath.Join(t.TempDir(), "usr")
+		exe := filepath.Join(prefix, "bin", "xs")
+		if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", t.TempDir())
+		setArgs0(t, "xs")
+		setProgramExecutable(t, func() (string, error) { return exe, nil })
+
+		wantShareGuide = filepath.Join(prefix, "share", "xs", "docs", "for-your-ai.md")
+		if shareGuide {
+			if err := os.MkdirAll(filepath.Dir(wantShareGuide), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(wantShareGuide, []byte("share guide"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if homeGuide {
+			homeGuideFile := filepath.Join(home, ".local", "lib", "xs", "docs", "for-your-ai.md")
+			if err := os.MkdirAll(filepath.Dir(homeGuideFile), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(homeGuideFile, []byte("home guide"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return filepath.Join(home, ".claude", "CLAUDE.md"), filepath.Join(home, ".gemini", "GEMINI.md"), wantShareGuide
+	}
+
+	writeFile := func(t *testing.T, path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	readFile := func(t *testing.T, path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	run := func(t *testing.T) string {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		if code := setupWithTimer(ctx, IO{In: testkit.Terminal(t, "yes\nyes\n"), Out: &out, Err: &errBuf}, nil, tmfake.New()); code != ExitOK {
+			t.Fatalf("code = %d, want %d\nout:\n%s\nerr:\n%s", code, ExitOK, out.String(), errBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Fatalf("unexpected stderr: %q", errBuf.String())
+		}
+		return out.String()
+	}
+
+	t.Run("dead_tilde_path", func(t *testing.T) {
+		claude, _, shareGuide := prep(t, false, false, true)
+		orig := tellYourAI + "\n"
+		writeFile(t, claude, orig)
+
+		out := run(t)
+		want := fmt.Sprintf("\n%q names a page that is gone: `~/.local/lib/xs/docs/for-your-ai.md`. Change it to: `%s`\n", claude, shareGuide)
+		if !strings.HasSuffix(out, want) {
+			t.Fatalf("output did not end with %q:\n%s", want, out)
+		}
+		if strings.Contains(out, "already name xs") || strings.Contains(out, "One step is left:") {
+			t.Errorf("unexpected extra AI instructions message:\n%s", out)
+		}
+		if got := readFile(t, claude); got != orig {
+			t.Errorf("CLAUDE.md changed: got %q, want %q", got, orig)
+		}
+	})
+
+	t.Run("dead_path_with_other_healthy_file", func(t *testing.T) {
+		claude, agy, shareGuide := prep(t, true, false, true)
+		deadPath := filepath.Join(t.TempDir(), "old", "for-your-ai.md")
+		claudeOrig := fmt.Sprintf("%s How to use it well: `%s`.\n", tellYourAIBase, deadPath)
+		agyOrig := fmt.Sprintf("%s How to use it well: `%s`.\n", tellYourAIBase, shareGuide)
+		writeFile(t, claude, claudeOrig)
+		writeFile(t, agy, agyOrig)
+
+		out := run(t)
+		want := fmt.Sprintf("\n%q names a page that is gone: `%s`. Change it to: `%s`\nThe other instructions files already name xs.\n", claude, deadPath, shareGuide)
+		if !strings.HasSuffix(out, want) {
+			t.Fatalf("output did not end with %q:\n%s", want, out)
+		}
+		if strings.Contains(out, agy) {
+			t.Errorf("healthy file %q unexpectedly named:\n%s", agy, out)
+		}
+		if got := readFile(t, claude); got != claudeOrig {
+			t.Errorf("CLAUDE.md changed: got %q, want %q", got, claudeOrig)
+		}
+		if got := readFile(t, agy); got != agyOrig {
+			t.Errorf("GEMINI.md changed: got %q, want %q", got, agyOrig)
+		}
+	})
+
+	t.Run("dead_path_with_other_missing_file", func(t *testing.T) {
+		claude, agy, shareGuide := prep(t, true, false, true)
+		claudeOrig := tellYourAI + "\n"
+		writeFile(t, claude, claudeOrig)
+
+		out := run(t)
+		wantLine := fmt.Sprintf("\n%q names a page that is gone: `~/.local/lib/xs/docs/for-your-ai.md`. Change it to: `%s`\n", claude, shareGuide)
+		if !strings.Contains(out, wantLine) {
+			t.Fatalf("output missing %q:\n%s", wantLine, out)
+		}
+		if got := readFile(t, claude); got != claudeOrig {
+			t.Errorf("CLAUDE.md changed: got %q, want %q", got, claudeOrig)
+		}
+		wantAgy := fmt.Sprintf("%s How to use it well: `%s`.\n", tellYourAIBase, shareGuide)
+		if got := readFile(t, agy); got != wantAgy {
+			t.Errorf("GEMINI.md = %q, want %q", got, wantAgy)
+		}
+	})
+
+	t.Run("existing_tilde_path", func(t *testing.T) {
+		claude, _, _ := prep(t, false, true, true)
+		orig := tellYourAI + "\n"
+		writeFile(t, claude, orig)
+
+		out := run(t)
+		if !strings.HasSuffix(out, "\nYour AI's instructions already name xs.\n") {
+			t.Fatalf("unexpected output:\n%s", out)
+		}
+		if strings.Contains(out, "names a page that is gone") {
+			t.Errorf("unexpected dead-path message:\n%s", out)
+		}
+		if got := readFile(t, claude); got != orig {
+			t.Errorf("CLAUDE.md changed: got %q, want %q", got, orig)
+		}
+	})
+
+	t.Run("existing_absolute_path", func(t *testing.T) {
+		claude, _, shareGuide := prep(t, false, false, true)
+		orig := fmt.Sprintf("%s How to use it well: `%s`.\n", tellYourAIBase, shareGuide)
+		writeFile(t, claude, orig)
+
+		out := run(t)
+		if !strings.HasSuffix(out, "\nYour AI's instructions already name xs.\n") {
+			t.Fatalf("unexpected output:\n%s", out)
+		}
+		if strings.Contains(out, "names a page that is gone") {
+			t.Errorf("unexpected dead-path message:\n%s", out)
+		}
+		if got := readFile(t, claude); got != orig {
+			t.Errorf("CLAUDE.md changed: got %q, want %q", got, orig)
+		}
+	})
+
+	t.Run("no_path_in_text", func(t *testing.T) {
+		claude, _, _ := prep(t, false, false, true)
+		orig := tellYourAIBase + "\n"
+		writeFile(t, claude, orig)
+
+		out := run(t)
+		if !strings.HasSuffix(out, "\nYour AI's instructions already name xs.\n") {
+			t.Fatalf("unexpected output:\n%s", out)
+		}
+		if strings.Contains(out, "names a page that is gone") {
+			t.Errorf("unexpected dead-path message:\n%s", out)
+		}
+		if got := readFile(t, claude); got != orig {
+			t.Errorf("CLAUDE.md changed: got %q, want %q", got, orig)
+		}
+	})
+
+	t.Run("dead_path_when_no_guide_exists", func(t *testing.T) {
+		claude, _, _ := prep(t, false, false, false)
+		orig := tellYourAI + "\n"
+		writeFile(t, claude, orig)
+
+		out := run(t)
+		if !strings.HasSuffix(out, "\nYour AI's instructions already name xs.\n") {
+			t.Fatalf("unexpected output:\n%s", out)
+		}
+		if strings.Contains(out, "names a page that is gone") {
+			t.Errorf("unexpected dead-path message:\n%s", out)
+		}
+		if got := readFile(t, claude); got != orig {
+			t.Errorf("CLAUDE.md changed: got %q, want %q", got, orig)
+		}
+	})
 }
