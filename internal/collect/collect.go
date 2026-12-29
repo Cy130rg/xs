@@ -25,15 +25,18 @@ import (
 
 // Report summarizes one collect pass. Done and Failed keys hold no session id
 // and no path. Complete is true when Run finished without error and every
-// source's own folder could be listed. Gone holds configured source folders
-// that disappeared after sessions were indexed. Details holds one entry for
-// each error from listing a source or copying a session.
+// source's own folder could be listed. MainGoneLeftOut counts sessions left out
+// only because their main conversation file is gone and at least one folder is
+// on the leave-out list. Gone holds configured source folders that disappeared
+// after sessions were indexed. Details holds one entry for each error from
+// listing a source or copying a session.
 type Report struct {
-	Done     map[string]int
-	Failed   map[string]int
-	Complete bool
-	Gone     []string
-	Details  []string
+	Done            map[string]int
+	Failed          map[string]int
+	MainGoneLeftOut int
+	Complete        bool
+	Gone            []string
+	Details         []string
 }
 
 type run struct {
@@ -45,6 +48,7 @@ type run struct {
 	mem        memory
 	db         *index.DB
 	rep        Report
+	mainGone   map[string]bool
 	incomplete bool
 	after      func(string) error // stops a test between two steps
 }
@@ -56,6 +60,7 @@ func Run(ctx context.Context, held *lock.Held, cfg config.Config, sources []sour
 
 func (r *run) all(ctx context.Context, now time.Time) (_ Report, err error) {
 	r.rep = Report{Done: map[string]int{}, Failed: map[string]int{}}
+	r.mainGone = map[string]bool{}
 	if r.held == nil || r.cfg.DataDir == "" {
 		return r.rep, errors.New("collect: nil lock or empty data dir")
 	}
@@ -88,6 +93,7 @@ func (r *run) all(ctx context.Context, now time.Time) (_ Report, err error) {
 		}
 	}
 	err = r.finish(ctx, now)
+	r.rep.MainGoneLeftOut = len(r.mainGone)
 	if rebuild.Clean(r.cfg.DataDir) != nil {
 		r.rep.Failed["leftover files not deleted"]++
 	}
@@ -216,7 +222,7 @@ func (r *run) copyOne(ctx context.Context, src source.Source, it source.Item) (b
 		}
 	}
 	rawOpen := raw.Open(r.cfg.DataDir, it.ID)
-	cwds, unplaced, err := src.Cwds(ctx, all, func(ctx context.Context, f source.File) (io.ReadCloser, error) {
+	cwds, placement, err := src.Cwds(ctx, all, func(ctx context.Context, f source.File) (io.ReadCloser, error) {
 		if atSource[f.Rel] {
 			return src.Open(ctx, it, f)
 		}
@@ -224,20 +230,30 @@ func (r *run) copyOne(ctx context.Context, src source.Source, it source.Item) (b
 	})
 	if err == nil {
 		if slices.ContainsFunc(cwds, func(c string) bool { return strings.Contains(c, "[REDACTED:") }) {
-			unplaced = true
+			placement = source.Unplaced
 		}
 		err = r.keepOut(ctx, cwds)
 	}
 	if err != nil {
 		return false, err
 	}
-	out, err := leaveout.Judge(ctx, r.cfg.DataDir, cwds, unplaced, leaveout.Markers(r.cfg.LeaveOutMarkers))
+	markers := leaveout.Markers(r.cfg.LeaveOutMarkers)
+	out, err := leaveout.Judge(ctx, r.cfg.DataDir, cwds, placement, markers)
+	if err == nil && out && placement == source.MainGone {
+		placedOut, perr := leaveout.Judge(ctx, r.cfg.DataDir, cwds, source.Placed, markers)
+		if perr != nil {
+			return false, perr
+		}
+		if !placedOut {
+			r.mainGone[it.ID.String()] = true
+		}
+	}
 	held := len(st.Files) > 0
 	switch {
 	case err != nil || out && !held:
 		return false, err
 	case out:
-		return false, raw.Note(ctx, r.held, r.cfg.DataDir, it.ID, r.placement(cwds, unplaced))
+		return false, raw.Note(ctx, r.held, r.cfg.DataDir, it.ID, r.placement(cwds, placement == source.Unplaced))
 	case held:
 		if err = raw.Note(ctx, r.held, r.cfg.DataDir, it.ID, nil); err != nil {
 			return false, err
@@ -253,6 +269,8 @@ func (r *run) finish(ctx context.Context, now time.Time) error {
 	if listErr != nil {
 		r.rep.Failed["state files not read"]++
 	}
+	leftOutList, listLeftOutErr := leaveout.List(ctx, r.cfg.DataDir)
+	hasLeftOut := listLeftOutErr != nil || len(leftOutList) > 0
 	redo := map[string]bool{}
 	empty := map[string]bool{}
 	for _, it := range items {
@@ -276,19 +294,23 @@ func (r *run) finish(ctx context.Context, now time.Time) error {
 			}
 		} else {
 			hasTurns := r.hasTurns(ctx, it.ID)
+			recheckMainGone := hasLeftOut && !r.hasMainSession(ctx, it.ID)
 			switch {
-			case !listed && !hasTurns && r.mem.Empty[id]:
+			case !listed && !hasTurns && r.mem.Empty[id] && !recheckMainGone:
 				empty[id] = true
-			case listed || !hasTurns:
-				leftOut, err := rebuild.Item(ctx, r.held, r.cfg, r.secrets, r.db, r.sources[si], it)
+			case listed || !hasTurns || recheckMainGone:
+				outcome, err := rebuild.Item(ctx, r.held, r.cfg, r.secrets, r.db, r.sources[si], it)
 				if err != nil {
 					r.rep.Failed[it.ID.Source+": sessions not indexed"]++
 					redo[id] = false
 					continue
 				}
-				if r.hasTurns(ctx, it.ID) {
+				if outcome == rebuild.ItemMainGoneLeftOut {
+					r.mainGone[id] = true
+				}
+				if outcome == rebuild.ItemIndexed && r.hasTurns(ctx, it.ID) {
 					r.rep.Done[it.ID.Source+": indexed"]++
-				} else if !leftOut && ctx.Err() == nil {
+				} else if outcome == rebuild.ItemIndexed && ctx.Err() == nil {
 					empty[id] = true
 				}
 			}
@@ -310,7 +332,16 @@ func (r *run) finish(ctx context.Context, now time.Time) error {
 
 func (r *run) hasTurns(ctx context.Context, id core.SessionID) bool {
 	var n int
-	return r.db.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM turns WHERE session_id = ?)`, id.String()).Scan(&n) == nil && n == 1
+	sid := id.String()
+	return r.db.SQL().QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM turns WHERE session_id = ? OR session_id IN (SELECT id FROM sessions WHERE source = ? AND parent = ? AND kind = ?))`,
+		sid, id.Source, sid, string(core.KindSubagent),
+	).Scan(&n) == nil && n == 1
+}
+
+func (r *run) hasMainSession(ctx context.Context, id core.SessionID) bool {
+	var n int
+	return r.db.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?)`, id.String()).Scan(&n) == nil && n == 1
 }
 
 func (r *run) sourcePath(name string) string {

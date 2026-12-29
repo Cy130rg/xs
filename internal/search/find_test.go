@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"xs/internal/config"
 	"xs/internal/core"
 	"xs/internal/leaveout"
 	"xs/internal/query"
@@ -44,43 +45,43 @@ func TestFindValidation(t *testing.T) {
 	dataDir := t.TempDir()
 	db := openTestIndex(t, nil)
 
-	if _, err := Find(ctx, db, dataDir, "hello", Filter{AllRooms: true}, 0, leaveout.Markers(nil)); err == nil {
+	if _, err := Find(ctx, db, dataDir, "hello", withSrc(Filter{AllRooms: true}), 0, leaveout.Markers(nil)); err == nil {
 		t.Error("expected error for limit < 1")
 	}
-	if _, err := Find(ctx, nil, dataDir, "hello", Filter{AllRooms: true}, 5, leaveout.Markers(nil)); err == nil {
+	if _, err := Find(ctx, nil, dataDir, "hello", withSrc(Filter{AllRooms: true}), 5, leaveout.Markers(nil)); err == nil {
 		t.Error("expected error for nil db")
 	}
-	if _, err := Find(ctx, db, "", "hello", Filter{AllRooms: true}, 5, leaveout.Markers(nil)); err == nil {
+	if _, err := Find(ctx, db, "", "hello", withSrc(Filter{AllRooms: true}), 5, leaveout.Markers(nil)); err == nil {
 		t.Error("expected error for empty dataDir")
 	}
 	for _, bad := range []string{"   ", "...", "---"} {
-		if _, err := Find(ctx, db, dataDir, bad, Filter{AllRooms: true}, 5, leaveout.Markers(nil)); !errors.Is(err, query.ErrNoWords) {
+		if _, err := Find(ctx, db, dataDir, bad, withSrc(Filter{AllRooms: true}), 5, leaveout.Markers(nil)); !errors.Is(err, query.ErrNoWords) {
 			t.Errorf("Find(%q) err = %v, want ErrNoWords", bad, err)
 		}
 	}
-	emptyNoWords, err := Find(ctx, db, dataDir, "", Filter{AllRooms: true}, 5, leaveout.Markers(nil))
+	emptyNoWords, err := Find(ctx, db, dataDir, "", withSrc(Filter{AllRooms: true}), 5, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Find(empty words, empty index) error = %v", err)
 	}
-	if emptyNoWords.Notice != core.Notice || emptyNoWords.Hits == nil || emptyNoWords.Total != 0 || emptyNoWords.Elsewhere != 0 {
+	if emptyNoWords.Notice != core.Notice || emptyNoWords.Hits == nil || emptyNoWords.Total != 0 || emptyNoWords.Elsewhere != 0 || emptyNoWords.Hidden == nil {
 		t.Fatalf("empty no-words result invalid: %+v", emptyNoWords)
 	}
-	if _, err := Find(ctx, db, dataDir, "hello", Filter{}, 5, leaveout.Markers(nil)); err == nil {
+	if _, err := Find(ctx, db, dataDir, "hello", withSrc(Filter{}), 5, leaveout.Markers(nil)); err == nil {
 		t.Error("expected error for empty filter")
 	}
 
-	empty, err := Find(ctx, db, dataDir, "absentword", Filter{AllRooms: true}, 5, leaveout.Markers(nil))
+	empty, err := Find(ctx, db, dataDir, "absentword", withSrc(Filter{AllRooms: true}), 5, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Find(empty) error = %v", err)
 	}
-	if empty.Notice != core.Notice || empty.Hits == nil || empty.Total != 0 || empty.Elsewhere != 0 {
+	if empty.Notice != core.Notice || empty.Hits == nil || empty.Total != 0 || empty.Elsewhere != 0 || empty.Hidden == nil {
 		t.Fatalf("empty result invalid: %+v", empty)
 	}
 	raw, err := json.Marshal(empty)
 	if err != nil {
 		t.Fatalf("marshal empty: %v", err)
 	}
-	for _, want := range []string{`"hits":[]`, `"total":0`, `"elsewhere":0`} {
+	for _, want := range []string{`"hits":[]`, `"total":0`, `"elsewhere":0`, `"hidden":[]`} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("empty JSON %s missing %s", raw, want)
 		}
@@ -135,7 +136,7 @@ func TestFindOrderLimitSnippetAndSyntax(t *testing.T) {
 	})
 
 	// Order: newest first, tie by session id ASC then seq DESC, untimed last; left-out excluded.
-	res, err := Find(ctx, db, dataDir, "needleword", Filter{Room: room}, 10, leaveout.Markers(nil))
+	res, err := Find(ctx, db, dataDir, "needleword", withSrc(Filter{Room: room}), 10, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Find() error = %v", err)
 	}
@@ -170,7 +171,7 @@ func TestFindOrderLimitSnippetAndSyntax(t *testing.T) {
 	}
 
 	// Limit with left-out hits interspersed between allowed hits.
-	lim, err := Find(ctx, db, dataDir, "needleword", Filter{Room: room}, 3, leaveout.Markers(nil))
+	lim, err := Find(ctx, db, dataDir, "needleword", withSrc(Filter{Room: room}), 3, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Find(limit=3) error = %v", err)
 	}
@@ -193,7 +194,7 @@ func TestFindOrderLimitSnippetAndSyntax(t *testing.T) {
 		{"zebraword OR prefixedtoken", []string{"claude:s-syntax:4", "claude:s-syntax:3"}},
 		{"prefix*", []string{"claude:s-syntax:4"}},
 	} {
-		r, err := Find(ctx, db, dataDir, tc.words, Filter{Room: room}, 10, leaveout.Markers(nil))
+		r, err := Find(ctx, db, dataDir, tc.words, withSrc(Filter{Room: room}), 10, leaveout.Markers(nil))
 		if err != nil {
 			t.Fatalf("Find(%q) error = %v", tc.words, err)
 		}
@@ -252,7 +253,7 @@ func TestFindFiltersAndWorkers(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := Find(ctx, db, dataDir, "sharedkey", tc.f, 10, leaveout.Markers(nil))
+			res, err := Find(ctx, db, dataDir, "sharedkey", withSrc(tc.f), 10, leaveout.Markers(nil))
 			if err != nil {
 				t.Fatalf("Find(%s) error = %v", tc.name, err)
 			}
@@ -301,7 +302,7 @@ func TestFindElsewhere(t *testing.T) {
 	})
 
 	// Three rooms, worker and left-out excluded from Elsewhere.
-	res, err := Find(ctx, db, dataDir, "beacon", Filter{Room: roomA}, 10, leaveout.Markers(nil))
+	res, err := Find(ctx, db, dataDir, "beacon", withSrc(Filter{Room: roomA}), 10, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Find(roomA) error = %v", err)
 	}
@@ -310,7 +311,7 @@ func TestFindElsewhere(t *testing.T) {
 	}
 
 	// Second filter removes codex hit in room C from Elsewhere.
-	res, err = Find(ctx, db, dataDir, "beacon", Filter{Room: roomA, Engine: "claude"}, 10, leaveout.Markers(nil))
+	res, err = Find(ctx, db, dataDir, "beacon", withSrc(Filter{Room: roomA, Engine: "claude"}), 10, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Find(roomA, engine) error = %v", err)
 	}
@@ -324,7 +325,7 @@ func TestFindElsewhere(t *testing.T) {
 		{Room: roomA, Workers: true},
 		{AllRooms: true, Workers: true},
 	} {
-		r, err := Find(ctx, db, dataDir, "beacon", f, 10, leaveout.Markers(nil))
+		r, err := Find(ctx, db, dataDir, "beacon", withSrc(f), 10, leaveout.Markers(nil))
 		if err != nil {
 			t.Fatalf("Find(%+v) error = %v", f, err)
 		}
@@ -357,7 +358,7 @@ func TestFindSubagentLeftOut(t *testing.T) {
 	})
 
 	for _, f := range []Filter{{Room: clean}, {AllRooms: true}, {Room: other}} {
-		res, err := Find(ctx, db, dataDir, "submarker", f, 10, leaveout.Markers(nil))
+		res, err := Find(ctx, db, dataDir, "submarker", withSrc(f), 10, leaveout.Markers(nil))
 		if err != nil {
 			t.Fatalf("Find(%+v) error = %v", f, err)
 		}
@@ -384,7 +385,7 @@ func TestFindKindRoleToolSession(t *testing.T) {
 				{Seq: 2, Time: t0.Add(2 * time.Minute), Role: core.RoleAssistant, Text: "foursig assistant"},
 				{Seq: 3, Time: t0.Add(3 * time.Minute), Role: core.RoleToolCall, Tool: "Bash", Text: "foursig call"},
 				{Seq: 4, Time: t0.Add(4 * time.Minute), Role: core.RoleToolResult, Tool: "Bash", Text: "foursig result"},
-				{Seq: 5, Time: t0.Add(5 * time.Minute), Role: core.RoleHarness, Text: "foursig harness"},
+				{Seq: 5, Time: t0.Add(5 * time.Minute), Role: core.RoleSystem, Text: "foursig system"},
 			},
 		},
 		{
@@ -435,7 +436,7 @@ func TestFindKindRoleToolSession(t *testing.T) {
 		{"kind_subagent", Filter{AllRooms: true, Kind: core.KindSubagent}, []string{"codex:sub-1:2", "codex:sub-1:1"}},
 		{"role_tool_call", Filter{AllRooms: true, Role: core.RoleToolCall}, []string{"claude:job-1:1", "claude:conv-1:3"}},
 		{"role_tool_result", Filter{AllRooms: true, Role: core.RoleToolResult}, []string{"claude:job-1:2", "claude:conv-1:4"}},
-		{"role_harness", Filter{AllRooms: true, Role: core.RoleHarness}, []string{"claude:conv-1:5"}},
+		{"role_system", Filter{AllRooms: true, Role: core.RoleSystem}, []string{"claude:conv-1:5"}},
 		{"tool_ci", Filter{AllRooms: true, Tool: "bAsH"}, []string{"claude:conv-1:4", "claude:conv-1:3"}},
 		{"tool_read", Filter{AllRooms: true, Tool: "read"}, []string{"claude:job-1:2", "claude:job-1:1"}},
 		{"tool_partial_empty", Filter{AllRooms: true, Tool: "Bas"}, []string{}},
@@ -452,7 +453,7 @@ func TestFindKindRoleToolSession(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := Find(ctx, db, dataDir, "foursig", tc.f, 20, leaveout.Markers(nil))
+			res, err := Find(ctx, db, dataDir, "foursig", withSrc(tc.f), 20, leaveout.Markers(nil))
 			if err != nil {
 				t.Fatalf("Find(%s) error = %v", tc.name, err)
 			}
@@ -463,7 +464,7 @@ func TestFindKindRoleToolSession(t *testing.T) {
 	}
 
 	// Elsewhere with Room + Role counts only matching role hits in other rooms.
-	res, err := Find(ctx, db, dataDir, "foursig", Filter{Room: roomA, Role: core.RoleUser}, 20, leaveout.Markers(nil))
+	res, err := Find(ctx, db, dataDir, "foursig", withSrc(Filter{Room: roomA, Role: core.RoleUser}), 20, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Find(roomA, user) error = %v", err)
 	}
@@ -472,11 +473,95 @@ func TestFindKindRoleToolSession(t *testing.T) {
 	}
 
 	// Unknown kind and role fail validation.
-	if _, err := Find(ctx, db, dataDir, "foursig", Filter{AllRooms: true, Kind: "bogus"}, 10, leaveout.Markers(nil)); err == nil {
+	if _, err := Find(ctx, db, dataDir, "foursig", withSrc(Filter{AllRooms: true, Kind: "bogus"}), 10, leaveout.Markers(nil)); err == nil {
 		t.Error("expected error for unknown kind")
 	}
-	if _, err := Find(ctx, db, dataDir, "foursig", Filter{AllRooms: true, Role: "bogus"}, 10, leaveout.Markers(nil)); err == nil {
+	if _, err := Find(ctx, db, dataDir, "foursig", withSrc(Filter{AllRooms: true, Role: "bogus"}), 10, leaveout.Markers(nil)); err == nil {
 		t.Error("expected error for unknown role")
+	}
+}
+
+func TestFindLegacyHarnessRows(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	base := t.TempDir()
+	roomA := findMkDir(t, base, "alpha", false)
+	roomB := findMkDir(t, base, "beta", false)
+	t0 := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+
+	db := openTestIndex(t, []core.Session{
+		{
+			ID: core.SessionID{Source: "claude", Native: "a-old"}, Engine: "claude",
+			Room: roomA, Cwd: roomA, Cwds: []string{roomA}, Kind: core.KindConversation,
+			Turns: []core.Turn{
+				{Seq: 1, Time: t0.Add(1 * time.Minute), Role: core.RoleSystem, Text: "legsys old alpha"},
+				{Seq: 2, Time: t0.Add(2 * time.Minute), Role: core.RoleUser, Text: "legsys user alpha"},
+			},
+		},
+		{
+			ID: core.SessionID{Source: "claude", Native: "a-new"}, Engine: "claude",
+			Room: roomA, Cwd: roomA, Cwds: []string{roomA}, Kind: core.KindConversation,
+			Turns: []core.Turn{
+				{Seq: 1, Time: t0.Add(3 * time.Minute), Role: core.RoleSystem, Text: "legsys new alpha"},
+			},
+		},
+		{
+			ID: core.SessionID{Source: "claude", Native: "b-old"}, Engine: "claude",
+			Room: roomB, Cwd: roomB, Cwds: []string{roomB}, Kind: core.KindConversation,
+			Turns: []core.Turn{
+				{Seq: 1, Time: t0.Add(4 * time.Minute), Role: core.RoleSystem, Text: "legsys old beta"},
+			},
+		},
+		{
+			ID: core.SessionID{Source: "hidden-src", Native: "h-old"}, Engine: "worker",
+			Room: roomA, Cwd: roomA, Cwds: []string{roomA}, Kind: core.KindJob,
+			Turns: []core.Turn{
+				{Seq: 1, Time: t0.Add(5 * time.Minute), Role: core.RoleSystem, Text: "legsys old hidden"},
+			},
+		},
+	})
+	resSQL, err := db.SQL().Exec(`UPDATE turns SET role = 'harness' WHERE session_id IN ('claude:a-old', 'claude:b-old', 'hidden-src:h-old') AND seq = 1`)
+	if err != nil {
+		t.Fatalf("update legacy roles: %v", err)
+	}
+	if n, _ := resSQL.RowsAffected(); n != 3 {
+		t.Fatalf("updated %d rows, want 3", n)
+	}
+
+	sources := []config.Source{
+		{Name: "claude"},
+		{Name: "hidden-src", Hidden: true},
+	}
+
+	// Filter by RoleSystem in roomA finds both legacy and new rows, counts beta in Elsewhere and hidden-src in Hidden.
+	res, err := Find(ctx, db, dataDir, "legsys", (Filter{Room: roomA, Role: core.RoleSystem}).WithSources(sources), 20, leaveout.Markers(nil))
+	if err != nil {
+		t.Fatalf("Find(roomA, system) error = %v", err)
+	}
+	if got := findHitKeys(res.Hits); !slices.Equal(got, []string{"claude:a-new:1", "claude:a-old:1"}) {
+		t.Errorf("hits = %v, want [claude:a-new:1 claude:a-old:1]", got)
+	}
+	for _, h := range res.Hits {
+		if h.Role != core.RoleSystem {
+			t.Errorf("hit %s:%d role = %q, want %q", h.Session.ID, h.Seq, h.Role, core.RoleSystem)
+		}
+	}
+	if res.Total != 2 || res.Elsewhere != 1 {
+		t.Errorf("Total=%d Elsewhere=%d, want 2 and 1", res.Total, res.Elsewhere)
+	}
+	if len(res.Hidden) != 1 || res.Hidden[0].Source != "hidden-src" || res.Hidden[0].Hits != 1 {
+		t.Errorf("Hidden = %+v, want [{hidden-src 1}]", res.Hidden)
+	}
+
+	// Unfiltered search also maps legacy role to RoleSystem.
+	allRes, err := Find(ctx, db, dataDir, "legsys", (Filter{AllRooms: true}).WithSources(sources), 20, leaveout.Markers(nil))
+	if err != nil {
+		t.Fatalf("Find(all) error = %v", err)
+	}
+	for _, h := range allRes.Hits {
+		if h.Seq == 1 && h.Role != core.RoleSystem {
+			t.Errorf("unfiltered hit %s:%d role = %q, want %q", h.Session.ID, h.Seq, h.Role, core.RoleSystem)
+		}
 	}
 }
 
@@ -557,7 +642,7 @@ func TestFindNoWords(t *testing.T) {
 	})
 
 	// Order, Total, Elsewhere, left-out and worker exclusion.
-	res, err := Find(ctx, db, dataDir, "", Filter{Room: roomA}, 20, leaveout.Markers(nil))
+	res, err := Find(ctx, db, dataDir, "", withSrc(Filter{Room: roomA}), 20, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Find(no words, roomA) error = %v", err)
 	}
@@ -577,7 +662,7 @@ func TestFindNoWords(t *testing.T) {
 	}
 
 	// Limit holds while Total counts all allowed matching turns.
-	lim, err := Find(ctx, db, dataDir, "", Filter{Room: roomA}, 2, leaveout.Markers(nil))
+	lim, err := Find(ctx, db, dataDir, "", withSrc(Filter{Room: roomA}), 2, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Find(no words, limit=2) error = %v", err)
 	}
@@ -622,7 +707,7 @@ func TestFindNoWords(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r, err := Find(ctx, db, dataDir, "", tc.f, 20, leaveout.Markers(nil))
+			r, err := Find(ctx, db, dataDir, "", withSrc(tc.f), 20, leaveout.Markers(nil))
 			if err != nil {
 				t.Fatalf("Find(%s) error = %v", tc.name, err)
 			}
@@ -684,7 +769,7 @@ func TestFindFolderBelow(t *testing.T) {
 	})
 
 	// Typed path covers folder and subfolders, excluding sibling prefixes.
-	fPath, err := (Filter{Room: work}).WithRoom(ctx, db, dataDir, base, nil, leaveout.Markers(nil))
+	fPath, err := withSrc(Filter{Room: work}).WithRoom(ctx, db, dataDir, base, nil, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("WithRoom(work path): %v", err)
 	}
@@ -718,7 +803,7 @@ func TestFindFolderBelow(t *testing.T) {
 	}
 
 	// Literal % and _ are not LIKE wildcards.
-	fPct, err := (Filter{Room: wildBase}).WithRoom(ctx, db, dataDir, base, nil, leaveout.Markers(nil))
+	fPct, err := withSrc(Filter{Room: wildBase}).WithRoom(ctx, db, dataDir, base, nil, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("WithRoom(p%%q): %v", err)
 	}
@@ -730,7 +815,7 @@ func TestFindFolderBelow(t *testing.T) {
 		t.Errorf("Find(p%%q) hits=%v elsewhere=%d, want [s-wsub s-wbase] and 9", got, resPct.Elsewhere)
 	}
 
-	fUnder, err := (Filter{Room: underBase}).WithRoom(ctx, db, dataDir, base, nil, leaveout.Markers(nil))
+	fUnder, err := withSrc(Filter{Room: underBase}).WithRoom(ctx, db, dataDir, base, nil, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("WithRoom(u_v): %v", err)
 	}
@@ -743,7 +828,7 @@ func TestFindFolderBelow(t *testing.T) {
 	}
 
 	// Plain name stays a single folder.
-	fName, err := (Filter{Room: "work"}).WithRoom(ctx, db, dataDir, base, nil, leaveout.Markers(nil))
+	fName, err := withSrc(Filter{Room: "work"}).WithRoom(ctx, db, dataDir, base, nil, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("WithRoom(plain work): %v", err)
 	}
@@ -759,7 +844,7 @@ func TestFindFolderBelow(t *testing.T) {
 	}
 
 	// Root "/" covers everything with 0 elsewhere.
-	fRoot, err := (Filter{Room: "/"}).WithRoom(ctx, db, dataDir, base, nil, leaveout.Markers(nil))
+	fRoot, err := withSrc(Filter{Room: "/"}).WithRoom(ctx, db, dataDir, base, nil, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("WithRoom(/): %v", err)
 	}

@@ -183,59 +183,93 @@ func run(ctx context.Context, held *lock.Held, cfg config.Config, sources []sour
 
 var errFolders, errSessions = errors.New("unreadable folders"), errors.New("unreadable sessions")
 
+// ItemOutcome reports what Item did with a session.
+type ItemOutcome int
+
+const (
+	// ItemIndexed means the session was indexed (or Item returned an error).
+	ItemIndexed ItemOutcome = iota
+	// ItemLeftOut means the session was left out for a reason other than a missing main file alone.
+	ItemLeftOut
+	// ItemMainGoneLeftOut means the session was left out only because its main conversation file is gone and the leave-out list is non-empty.
+	ItemMainGoneLeftOut
+)
+
 // Item writes or removes it in db under held from raw copies and any left-out note,
-// reporting whether it left the session out.
-func Item(ctx context.Context, held *lock.Held, cfg config.Config, secrets []string, db *index.DB, src source.Source, it source.Item) (bool, error) {
+// reporting what it did with the session.
+func Item(ctx context.Context, held *lock.Held, cfg config.Config, secrets []string, db *index.DB, src source.Source, it source.Item) (ItemOutcome, error) {
 	if err := ctx.Err(); err != nil {
-		return false, fmt.Errorf("rebuild item: %w", err)
+		return ItemIndexed, fmt.Errorf("rebuild item: %w", err)
 	}
 	if held == nil || cfg.DataDir == "" || db == nil || db.SQL() == nil || src == nil || !it.ID.Valid() {
-		return false, errors.New("rebuild item: nil lock, database, source, empty data dir, or invalid session id")
+		return ItemIndexed, errors.New("rebuild item: nil lock, database, source, empty data dir, or invalid session id")
 	}
-	cwds, unplaced, err := src.Cwds(ctx, it, raw.Open(cfg.DataDir, it.ID))
+	cwds, placement, err := src.Cwds(ctx, it, raw.Open(cfg.DataDir, it.ID))
 	var marked []string
 	if err == nil {
 		var st raw.State
 		if st, err = raw.LoadState(ctx, cfg.DataDir, it.ID); err == nil {
 			if st.LeftOut != nil {
-				unplaced = unplaced || st.LeftOut.Unplaced
+				if st.LeftOut.Unplaced {
+					placement = source.Unplaced
+				}
 				cwds = append(slices.Clone(cwds), st.LeftOut.Cwds...)
 			}
 			marked, err = leaveout.Marked(cwds, leaveout.Markers(cfg.LeaveOutMarkers))
 		}
 	}
 	if err != nil {
-		return false, fmt.Errorf("%w: %w", errFolders, err)
+		return ItemIndexed, fmt.Errorf("%w: %w", errFolders, err)
 	}
 	for _, dir := range marked {
 		if err = leaveout.Add(ctx, held, cfg.DataDir, dir); err != nil {
-			return false, err
+			return ItemIndexed, err
 		}
 	}
-	if leftOut, err := leaveout.Judge(ctx, cfg.DataDir, cwds, unplaced, leaveout.Markers(cfg.LeaveOutMarkers)); err != nil {
-		return false, err
+	markers := leaveout.Markers(cfg.LeaveOutMarkers)
+	if leftOut, err := leaveout.Judge(ctx, cfg.DataDir, cwds, placement, markers); err != nil {
+		return ItemIndexed, err
 	} else if leftOut {
-		if err = db.RemoveSession(ctx, held, it.ID); err != nil || unplaced || len(cwds) == 0 {
-			return err == nil, err
+		outcome := ItemLeftOut
+		if placement == source.MainGone {
+			placedOut, perr := leaveout.Judge(ctx, cfg.DataDir, cwds, source.Placed, markers)
+			if perr != nil {
+				return ItemIndexed, perr
+			}
+			if !placedOut {
+				outcome = ItemMainGoneLeftOut
+			}
+		}
+		if err = db.RemoveSession(ctx, held, it.ID); err != nil || placement != source.Placed || len(cwds) == 0 {
+			if err != nil {
+				return ItemIndexed, err
+			}
+			return outcome, nil
 		}
 		for _, c := range cwds {
 			if out, err := scrubText(c, secrets); err != nil || out != c {
-				return err == nil, err
+				if err != nil {
+					return ItemIndexed, err
+				}
+				return outcome, nil
 			}
 		}
 		err = db.WriteSession(ctx, held, core.Session{ID: it.ID, Kind: core.KindConversation, Worker: slices.ContainsFunc(cfg.Sources, func(sc config.Source) bool { return sc.Name == it.ID.Source && sc.Worker }), Cwds: cwds})
-		return err == nil, err
+		if err != nil {
+			return ItemIndexed, err
+		}
+		return outcome, nil
 	}
 	sessions, err := Sessions(ctx, cfg, secrets, src, it)
 	if err != nil {
-		return false, fmt.Errorf("%w: %w", errSessions, err)
+		return ItemIndexed, fmt.Errorf("%w: %w", errSessions, err)
 	}
 	for _, s := range sessions {
 		if err = db.WriteSession(ctx, held, s); err != nil {
-			return false, err
+			return ItemIndexed, err
 		}
 	}
-	return false, nil
+	return ItemIndexed, nil
 }
 
 func writeItem(ctx context.Context, held *lock.Held, cfg config.Config, secrets []string, db *index.DB, src source.Source, it source.Item, skipped *SkippedError) error {

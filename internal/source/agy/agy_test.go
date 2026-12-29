@@ -147,7 +147,7 @@ func findIDs(t *testing.T, dataDir, word string) []string {
 		t.Fatalf("OpenRead: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	res, err := search.Find(ctx, db, dataDir, word, search.Filter{AllRooms: true}, 20, leaveout.Markers(nil))
+	res, err := search.Find(ctx, db, dataDir, word, (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "agy"}}), 20, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("search.Find(%q): %v", word, err)
 	}
@@ -248,9 +248,9 @@ func TestParseAllTurnTypesAndStableSeq(t *testing.T) {
 		{Seq: 500, Time: t0.Add(5 * time.Second), Role: core.RoleToolResult, Tool: "write_file", Text: "write attempt\ndisk full", IsError: true},
 		{Seq: 601, Time: t0.Add(6 * time.Second), Role: core.RoleToolCall, Tool: "run_command", Model: "model-b", Text: `{"CommandLine":"false"}`},
 		{Seq: 700, Time: t0.Add(7 * time.Second), Role: core.RoleToolResult, Tool: "run_command", Text: "cmd stderr", IsError: true},
-		{Seq: 800, Time: t0.Add(8 * time.Second), Role: core.RoleHarness, Text: "sys notice"},
-		{Seq: 900, Time: t0.Add(9 * time.Second), Role: core.RoleHarness, Text: "ckpt note"},
-		{Seq: 1000, Time: t0.Add(10 * time.Second), Role: core.RoleHarness, Text: "err msg\nboom"},
+		{Seq: 800, Time: t0.Add(8 * time.Second), Role: core.RoleSystem, Text: "sys notice"},
+		{Seq: 900, Time: t0.Add(9 * time.Second), Role: core.RoleSystem, Text: "ckpt note"},
+		{Seq: 1000, Time: t0.Add(10 * time.Second), Role: core.RoleSystem, Text: "err msg\nboom"},
 		{Seq: 1100, Time: t0.Add(11 * time.Second), Role: core.RoleUser, Text: "plain text without tags"},
 	}
 	if !reflect.DeepEqual(s.Turns, want) {

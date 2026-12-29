@@ -35,8 +35,12 @@ func TestRecent(t *testing.T) {
 		for i := range turnCount {
 			turns[i] = core.Turn{Seq: i + 1, Role: core.RoleUser, Text: "hi"}
 		}
+		src := "claude"
+		if worker {
+			src = "worker"
+		}
 		return core.Session{
-			ID:       core.SessionID{Source: "claude", Native: native},
+			ID:       core.SessionID{Source: src, Native: native},
 			Engine:   "claude",
 			Room:     room,
 			Cwd:      cwd,
@@ -62,18 +66,18 @@ func TestRecent(t *testing.T) {
 	})
 
 	// Validation errors.
-	if _, err := Recent(ctx, db, dataDir, Filter{AllRooms: true}, 0, leaveout.Markers(nil)); err == nil {
+	if _, err := Recent(ctx, db, dataDir, withSrc(Filter{AllRooms: true}), 0, leaveout.Markers(nil)); err == nil {
 		t.Error("expected error for limit < 1")
 	}
-	if _, err := Recent(ctx, nil, dataDir, Filter{AllRooms: true}, 5, leaveout.Markers(nil)); err == nil {
+	if _, err := Recent(ctx, nil, dataDir, withSrc(Filter{AllRooms: true}), 5, leaveout.Markers(nil)); err == nil {
 		t.Error("expected error for nil db")
 	}
-	if _, err := Recent(ctx, db, "", Filter{AllRooms: true}, 5, leaveout.Markers(nil)); err == nil {
+	if _, err := Recent(ctx, db, "", withSrc(Filter{AllRooms: true}), 5, leaveout.Markers(nil)); err == nil {
 		t.Error("expected error for empty dataDir")
 	}
 
 	// Full ordering without workers; left-out sessions skipped; subagent included.
-	res, err := Recent(ctx, db, dataDir, Filter{Room: room}, 10, leaveout.Markers(nil))
+	res, err := Recent(ctx, db, dataDir, withSrc(Filter{Room: room}), 10, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Recent() error = %v", err)
 	}
@@ -101,7 +105,7 @@ func TestRecent(t *testing.T) {
 	}
 
 	// Limit counts only allowed sessions when left-out ones lie between them.
-	lim, err := Recent(ctx, db, dataDir, Filter{Room: room}, 3, leaveout.Markers(nil))
+	lim, err := Recent(ctx, db, dataDir, withSrc(Filter{Room: room}), 3, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Recent(limit=3) error = %v", err)
 	}
@@ -114,16 +118,16 @@ func TestRecent(t *testing.T) {
 	}
 
 	// Workers only with Workers: true, marked Untrusted.
-	wRes, err := Recent(ctx, db, dataDir, Filter{AllRooms: true, Workers: true}, 10, leaveout.Markers(nil))
+	wRes, err := Recent(ctx, db, dataDir, withSrc(Filter{AllRooms: true, Workers: true}), 10, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Recent(workers) error = %v", err)
 	}
-	if len(wRes.Sessions) != 1 || wRes.Sessions[0].ID.String() != "claude:w-job" || !wRes.Sessions[0].Untrusted || wRes.Sessions[0].TurnCount != 4 {
+	if len(wRes.Sessions) != 1 || wRes.Sessions[0].ID.String() != "worker:w-job" || !wRes.Sessions[0].Untrusted || wRes.Sessions[0].TurnCount != 4 {
 		t.Fatalf("unexpected worker results: %+v", wRes.Sessions)
 	}
 
 	// Empty result has Notice and non-nil Sessions marshaling as [].
-	empty, err := Recent(ctx, db, dataDir, Filter{Room: filepath.Join(base, "none")}, 10, leaveout.Markers(nil))
+	empty, err := Recent(ctx, db, dataDir, withSrc(Filter{Room: filepath.Join(base, "none")}), 10, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Recent(empty) error = %v", err)
 	}

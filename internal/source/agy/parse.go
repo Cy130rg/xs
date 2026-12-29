@@ -193,7 +193,7 @@ func parseTranscript(ctx context.Context, open source.Opener, f source.File, ses
 			sess.Turns = append(sess.Turns, core.Turn{
 				Seq:  seqBase,
 				Time: turnTime,
-				Role: core.RoleHarness,
+				Role: core.RoleSystem,
 				Text: text,
 			})
 		default:

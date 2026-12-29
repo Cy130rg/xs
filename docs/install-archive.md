@@ -37,7 +37,7 @@ curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/SHA256SUMS.sig
 ### Check the download
 
 Checking uses your saved `xs-signers` file and requires only OpenSSH
-8.1 or later (`ssh-keygen`; `ssh -V` shows the version) and `shasum`.
+8.2 or later (`ssh-keygen`; `ssh -V` shows the version) and `shasum`.
 
 ```sh
 ssh-keygen -Y verify -f xs-signers -I xs -n xs-release -s SHA256SUMS.sig < SHA256SUMS && grep ' xs-vX.Y.Z-darwin-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c
@@ -61,7 +61,7 @@ sh xs-vX.Y.Z/install.sh
 ~/.local/bin/xs version
 ```
 
-Then go through [Set it up, and tell your AI](install.md#set-it-up-and-tell-your-ai).
+Then go through [the first ten minutes](guide.md#the-first-ten-minutes).
 
 ## Linux
 
@@ -89,7 +89,7 @@ curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/SHA256SUMS.sig
 ### Check the download
 
 Checking uses your saved `xs-signers` file and requires only OpenSSH
-8.1 or later (`ssh-keygen`; `ssh -V` shows the version) and `sha256sum`. Red Hat 8
+8.2 or later (`ssh-keygen`; `ssh -V` shows the version) and `sha256sum`. Red Hat 8
 and its relatives have 8.0, which can't check it: do this step on a newer system
 and copy the archive over.
 
@@ -115,7 +115,7 @@ sh xs-vX.Y.Z/install.sh
 ~/.local/bin/xs version
 ```
 
-Then go through [Set it up, and tell your AI](install.md#set-it-up-and-tell-your-ai).
+Then go through [the first ten minutes](guide.md#the-first-ten-minutes).
 
 ## What install.sh does
 

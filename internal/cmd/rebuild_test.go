@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"xs/internal/config"
 	"xs/internal/core"
 	"xs/internal/index"
 	"xs/internal/leaveout"
@@ -67,7 +68,7 @@ func TestRebuildDoneAndSkipped(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = db.Close() }()
-		if r, err := search.Find(ctx, db, dataDir, "cmdrebuildtoken", search.Filter{AllRooms: true}, 5, leaveout.Markers(nil)); err != nil || len(r.Hits) != 1 {
+		if r, err := search.Find(ctx, db, dataDir, "cmdrebuildtoken", (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 5, leaveout.Markers(nil)); err != nil || len(r.Hits) != 1 {
 			t.Fatalf("Find = %d hits, err=%v", len(r.Hits), err)
 		}
 	})

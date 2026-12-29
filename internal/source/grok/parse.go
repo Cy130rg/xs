@@ -339,7 +339,7 @@ func parseHistory(ctx context.Context, open source.Opener, f source.File, upd up
 		case "user":
 			isRealUser := rec.PromptIndex != nil && !hasSyntheticReason(rec.SyntheticReason)
 			text := extractContentText(rec.Content)
-			role := core.RoleHarness
+			role := core.RoleSystem
 			if isRealUser {
 				role = core.RoleUser
 				text = stripUserQueryTags(text)

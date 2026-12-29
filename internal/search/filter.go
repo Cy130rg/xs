@@ -18,22 +18,66 @@ import (
 )
 
 // Filter captures the constraints shared by search, recent, and show.
-// Kind, Role, Tool, and Session are optional; empty values mean no filter.
-// Role and Tool apply only to turn queries.
+// Kind, Role, Tool, Source, and Session are optional; empty values mean no
+// filter. Role and Tool apply only to turn queries. Callers of Find, Recent,
+// and WithRoom (when looking up a folder) must pass configured sources via
+// WithSources.
 type Filter struct {
-	Room      string
-	RoomBelow bool
-	AllRooms  bool
-	Engine    string
-	Model     string
-	Since     time.Time
-	Until     time.Time
-	Workers   bool
-	Kind      core.Kind
-	Role      core.Role
-	Tool      string
-	Session   string
-	rooms     []string
+	Room           string
+	RoomBelow      bool
+	AllRooms       bool
+	AllSources     bool
+	Engine         string
+	Model          string
+	Source         string
+	Since          time.Time
+	Until          time.Time
+	Workers        bool
+	Kind           core.Kind
+	Role           core.Role
+	Tool           string
+	Session        string
+	rooms          []string
+	roomFromCwd    bool
+	visibleSources []string
+	sourceNames    []string
+	sourcesSet     bool
+}
+
+// WithSources returns a copy of f configured with the sources from settings.
+// Sources with Hidden true are excluded from plain searches and counted
+// separately; sources absent from settings count as hidden.
+func (f Filter) WithSources(sources []config.Source) Filter {
+	f.sourcesSet = true
+	var visible, names []string
+	seenNames := make(map[string]bool, len(sources))
+	for _, s := range sources {
+		if s.Name == "" {
+			continue
+		}
+		if !seenNames[s.Name] {
+			seenNames[s.Name] = true
+			names = append(names, s.Name)
+		}
+		if !s.Hidden {
+			visible = append(visible, s.Name)
+		}
+	}
+	slices.Sort(visible)
+	visible = slices.Compact(visible)
+	f.sourceNames = names
+	f.visibleSources = visible
+	return f
+}
+
+// SourceNames returns the configured source names in settings order.
+func (f Filter) SourceNames() []string {
+	return slices.Clone(f.sourceNames)
+}
+
+// HasSource reports whether name is present in the configured settings sources.
+func (f Filter) HasSource(name string) bool {
+	return slices.Contains(f.sourceNames, name)
 }
 
 func invalidWhen(s string) error {
@@ -87,7 +131,10 @@ func ParseWhen(s string, now time.Time, end bool) (time.Time, error) {
 // without reading any file or database.
 func (f Filter) Validate() error {
 	if f.Room != "" && f.AllRooms {
-		return fmt.Errorf("search filter: cannot combine folder and all-folders")
+		return fmt.Errorf("--folder and -A don't go together: use --folder for one folder, -A for all")
+	}
+	if f.Workers && f.Source != "" {
+		return fmt.Errorf("-W and --source don't go together: use --source")
 	}
 	if !f.Since.IsZero() && !f.Until.IsZero() && !f.Since.Before(f.Until) {
 		return fmt.Errorf("search filter: since (%s) must be before until (%s)", f.Since.Format(time.RFC3339), f.Until.Format(time.RFC3339))
@@ -103,7 +150,7 @@ func (f Filter) Validate() error {
 	}
 	if f.Role != "" && !f.Role.Valid() {
 		return fmt.Errorf("search filter: invalid role %q (valid: %s, %s, %s, %s, %s)",
-			f.Role, core.RoleUser, core.RoleAssistant, core.RoleToolCall, core.RoleToolResult, core.RoleHarness)
+			f.Role, core.RoleUser, core.RoleAssistant, core.RoleToolCall, core.RoleToolResult, core.RoleSystem)
 	}
 	return nil
 }
@@ -118,29 +165,40 @@ func (f Filter) WithRoom(ctx context.Context, db *index.DB, dataDir, cwd string,
 		return Filter{}, fmt.Errorf("search filter with folder: empty data directory or no marker names")
 	}
 	if f.AllRooms && f.Room != "" {
-		return Filter{}, fmt.Errorf("search filter: cannot combine folder and all-folders")
+		return Filter{}, fmt.Errorf("--folder and -A don't go together: use --folder for one folder, -A for all")
+	}
+	if f.Workers && f.Source != "" {
+		return Filter{}, fmt.Errorf("-W and --source don't go together: use --source")
 	}
 	if f.AllRooms {
 		return f, nil
 	}
-	if f.Room == "" && f.Workers {
+	if f.Room == "" && (f.Workers || f.Source != "") {
 		f.AllRooms = true
 		return f, nil
+	}
+	if !f.sourcesSet && !f.AllSources {
+		return Filter{}, fmt.Errorf("search filter with folder: sources not set")
 	}
 	if db == nil || db.SQL() == nil {
 		return Filter{}, fmt.Errorf("search filter with folder: nil database")
 	}
-	known, err := queryStrings(ctx, db, `SELECT DISTINCT room FROM sessions WHERE worker = ? AND room != '' ORDER BY room`, boolInt(f.Workers))
+	allKnown, err := queryStrings(ctx, db, `SELECT DISTINCT room FROM sessions WHERE room != '' ORDER BY room`)
 	if err != nil {
 		return Filter{}, err
 	}
 	if f.Room == "" {
-		room, err := rooms.Resolve(cwd, rules)
+		room, found, err := rooms.Find(cwd, rules)
 		if err != nil {
 			return Filter{}, fmt.Errorf("search filter with folder: %w", err)
 		}
+		if !found {
+			f.AllRooms = true
+			return f, nil
+		}
 		f.Room = room
-		f.rooms = matchingRooms(known, f.Room, f.RoomBelow)
+		f.roomFromCwd = true
+		f.rooms = matchingRooms(allKnown, f.Room, f.RoomBelow)
 		return f, nil
 	}
 	if r := f.Room; r == "." || r == ".." || strings.HasPrefix(r, "/") || strings.HasPrefix(r, "./") || strings.HasPrefix(r, "../") || strings.HasSuffix(r, "/") {
@@ -151,7 +209,7 @@ func (f Filter) WithRoom(ctx context.Context, db *index.DB, dataDir, cwd string,
 			}
 			cleaned = filepath.Join(cwd, cleaned)
 		}
-		if slices.ContainsFunc(known, func(k string) bool {
+		if slices.ContainsFunc(allKnown, func(k string) bool {
 			ok, err := rooms.Same(k, cleaned)
 			return err == nil && ok
 		}) {
@@ -164,11 +222,18 @@ func (f Filter) WithRoom(ctx context.Context, db *index.DB, dataDir, cwd string,
 			f.Room = resolved
 		}
 		f.RoomBelow = true
-		f.rooms = matchingRooms(known, f.Room, true)
+		f.rooms = matchingRooms(allKnown, f.Room, true)
 		return f, nil
 	}
 
-	allKnown := slices.Clone(known)
+	srcCond, srcArgs, err := f.sourcePredicate("", f.AllSources)
+	if err != nil {
+		return Filter{}, err
+	}
+	known, err := queryStrings(ctx, db, `SELECT DISTINCT room FROM sessions WHERE `+srcCond+` AND room != '' ORDER BY room`, srcArgs...)
+	if err != nil {
+		return Filter{}, err
+	}
 	j, err := newJudge(ctx, db, dataDir, markers)
 	if err != nil {
 		return Filter{}, err
@@ -190,7 +255,7 @@ func (f Filter) WithRoom(ctx context.Context, db *index.DB, dataDir, cwd string,
 		for _, r := range cands {
 			ok, seen := checked[r]
 			if !seen {
-				ok, err = roomPasses(ctx, db, r, f.Workers, j)
+				ok, err = roomPasses(ctx, db, r, srcCond, srcArgs, j)
 				if err != nil {
 					return Filter{}, err
 				}
@@ -229,13 +294,14 @@ func formatSuggestions(sugs []string) string {
 	return out
 }
 
-func roomPasses(ctx context.Context, db *index.DB, room string, workers bool, j *judge) (bool, error) {
+func roomPasses(ctx context.Context, db *index.DB, room, srcCond string, srcArgs []any, j *judge) (bool, error) {
 	if j == nil {
 		return false, fmt.Errorf("folder passes: nil judge")
 	}
+	args := append(slices.Clone(srcArgs), room)
 	ids, err := queryStrings(ctx, db,
-		`SELECT id FROM sessions WHERE worker = ? AND room = ? ORDER BY CASE WHEN ended != '' THEN ended ELSE started END DESC, started DESC, id DESC`,
-		boolInt(workers), room)
+		`SELECT id FROM sessions WHERE `+srcCond+` AND room = ? ORDER BY CASE WHEN ended != '' THEN ended ELSE started END DESC, started DESC, id DESC`,
+		args...)
 	if err != nil {
 		return false, fmt.Errorf("query folder sessions: %w", err)
 	}
@@ -274,15 +340,90 @@ func queryStrings(ctx context.Context, db *index.DB, q string, args ...any) ([]s
 	return out, nil
 }
 
+func (f Filter) sourcePredicate(alias string, forShow bool) (string, []any, error) {
+	switch {
+	case f.Source != "":
+		return alias + `source = ?`, []any{f.Source}, nil
+	case f.Workers:
+		return alias + `worker = 1`, nil, nil
+	case forShow || f.AllSources:
+		return `1 = 1`, nil, nil
+	case !f.sourcesSet:
+		return "", nil, fmt.Errorf("search filter: sources not set")
+	case len(f.visibleSources) == 0:
+		return `1 = 0`, nil, nil
+	case len(f.visibleSources) == 1:
+		return alias + `source = ?`, []any{f.visibleSources[0]}, nil
+	default:
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(f.visibleSources)), ",")
+		args := make([]any, len(f.visibleSources))
+		for i, name := range f.visibleSources {
+			args[i] = name
+		}
+		return alias + `source IN (` + ph + `)`, args, nil
+	}
+}
+
+func (f Filter) hiddenSourcePredicate(alias string) (string, []any, error) {
+	if !f.sourcesSet {
+		return "", nil, fmt.Errorf("search filter: sources not set")
+	}
+	switch len(f.visibleSources) {
+	case 0:
+		return `1 = 1`, nil, nil
+	case 1:
+		return alias + `source != ?`, []any{f.visibleSources[0]}, nil
+	default:
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(f.visibleSources)), ",")
+		args := make([]any, len(f.visibleSources))
+		for i, name := range f.visibleSources {
+			args[i] = name
+		}
+		return alias + `source NOT IN (` + ph + `)`, args, nil
+	}
+}
+
 func sessionWhere(ctx context.Context, db *index.DB, f Filter) (string, []any, error) {
-	return buildWhere(ctx, db, f, false)
+	return buildWhere(ctx, db, f, false, false)
 }
 
 func turnWhere(ctx context.Context, db *index.DB, f Filter) (string, []any, error) {
-	return buildWhere(ctx, db, f, true)
+	return buildWhere(ctx, db, f, true, false)
 }
 
-func buildWhere(ctx context.Context, db *index.DB, f Filter, forTurns bool) (string, []any, error) {
+func showWhere(ctx context.Context, db *index.DB, f Filter) (string, []any, error) {
+	return buildWhere(ctx, db, f, false, true)
+}
+
+func hiddenTurnWhere(ctx context.Context, db *index.DB, f Filter) (string, []any, error) {
+	hf := f
+	if hf.roomFromCwd {
+		hf.Room, hf.RoomBelow, hf.AllRooms, hf.rooms = "", false, true, nil
+	}
+	srcCond, srcArgs, err := hf.hiddenSourcePredicate("s.")
+	if err != nil {
+		return "", nil, err
+	}
+	return buildWhereWithSource(ctx, db, hf, true, srcCond, srcArgs)
+}
+
+func buildWhere(ctx context.Context, db *index.DB, f Filter, forTurns, forShow bool) (string, []any, error) {
+	if !forShow {
+		if !f.sourcesSet {
+			return "", nil, fmt.Errorf("search filter: sources not set")
+		}
+		if f.AllSources {
+			return "", nil, fmt.Errorf("search filter: all-sources applies only to show")
+		}
+	}
+	srcCond, srcArgs, err := f.sourcePredicate("s.", forShow)
+	if err != nil {
+		return "", nil, err
+	}
+	return buildWhereWithSource(ctx, db, f, forTurns, srcCond, srcArgs)
+}
+
+func buildWhereWithSource(ctx context.Context, db *index.DB, f Filter, forTurns bool, srcCond string, srcArgs []any) (string, []any, error) {
 	if err := f.Validate(); err != nil {
 		return "", nil, err
 	}
@@ -300,8 +441,8 @@ func buildWhere(ctx context.Context, db *index.DB, f Filter, forTurns bool) (str
 			return "", nil, fmt.Errorf("search filter: tool filter applies only to turns")
 		}
 	}
-	conds := []string{`s.worker = ?`}
-	args := []any{boolInt(f.Workers)}
+	conds := []string{srcCond}
+	args := slices.Clone(srcArgs)
 	if !f.AllRooms {
 		all := false
 		if f.RoomBelow {
@@ -343,8 +484,13 @@ func buildWhere(ctx context.Context, db *index.DB, f Filter, forTurns bool) (str
 		args = append(args, f.Session, f.Session, f.Session, f.Session)
 	}
 	if f.Role != "" {
-		conds = append(conds, `t.role = ?`)
-		args = append(args, string(f.Role))
+		if f.Role == core.RoleSystem {
+			conds = append(conds, `t.role IN (?, ?)`)
+			args = append(args, string(core.RoleSystem), string(core.RoleLegacyHarness))
+		} else {
+			conds = append(conds, `t.role = ?`)
+			args = append(args, string(f.Role))
+		}
 	}
 	if f.Tool != "" {
 		conds = append(conds, `LOWER(t.tool) = LOWER(?)`)
@@ -456,11 +602,4 @@ func allSameFolder(paths []string) bool {
 func isPlainMatch(query, cand string) bool {
 	m, _, err := rooms.Match(query, []string{cand})
 	return err == nil && m == cand
-}
-
-func boolInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }

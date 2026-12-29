@@ -12,17 +12,20 @@ import (
 	"xs/internal/core"
 	"xs/internal/index"
 	"xs/internal/lock"
+	"xs/internal/search"
 )
+
+const maxKeptByParent = 5
 
 // Command runs xs forget for either a session ID (full source:native, or a
 // whole native ID matching one indexed session) or a folder path under held.
 // A folder asks for confirmation unless yes is true, requiring "yes". A nil
 // in, or one that ends without a line, means that no person can answer.
-func Command(ctx context.Context, held *lock.Held, dataDir string, db *index.DB, id, dir string, yes bool, in io.Reader, out io.Writer) error {
+func Command(ctx context.Context, held *lock.Held, dataDir string, db *index.DB, id, dir string, yes bool, markers []string, in io.Reader, out io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("forget: %w", err)
 	}
-	if held == nil || dataDir == "" || db == nil || db.SQL() == nil || out == nil || (id == "") == (dir == "") {
+	if held == nil || dataDir == "" || db == nil || db.SQL() == nil || out == nil || (id == "") == (dir == "") || (id != "" && len(markers) == 0) {
 		return fmt.Errorf("forget: nil lock, invalid arg, or need exactly one of id or folder")
 	}
 	if id != "" {
@@ -39,7 +42,14 @@ func Command(ctx context.Context, held *lock.Held, dataDir string, db *index.DB,
 		if err := Session(ctx, held, dataDir, db, sid); err != nil {
 			return err
 		}
-		return writeSummary(out, 1)
+		if err := writeSummary(out, 1); err != nil {
+			return err
+		}
+		kept, err := search.NamedByParent(ctx, db, dataDir, sid.String(), markers)
+		if err != nil {
+			return err
+		}
+		return writeKeptByParent(out, kept)
 	}
 	ids, err := InFolder(ctx, db, dir)
 	if err != nil {
@@ -109,4 +119,28 @@ func sfx(n int) string {
 func writeSummary(out io.Writer, n int) error {
 	_, err := fmt.Fprintf(out, "Erased %d session%s.\nNot touched: the AI tools' own copies (Claude Code: ~/.claude/projects, agy: ~/.gemini/antigravity-cli, Grok: ~/.grok/sessions), a workers' drop folder, and backups of xs's data folder.\n", n, sfx(n))
 	return err
+}
+
+func writeKeptByParent(out io.Writer, ids []string) error {
+	n := len(ids)
+	if n == 0 {
+		return nil
+	}
+	show := min(n, maxKeptByParent)
+	clean := make([]string, show)
+	for i := range show {
+		clean[i] = core.SanitizeLine(ids[i])
+	}
+	list := strings.Join(clean, ", ")
+	switch {
+	case n == 1:
+		_, err := fmt.Fprintf(out, "1 session names it as its parent and stays: %s.\n", list)
+		return err
+	case n <= maxKeptByParent:
+		_, err := fmt.Fprintf(out, "%d sessions name it as their parent and stay: %s.\n", n, list)
+		return err
+	default:
+		_, err := fmt.Fprintf(out, "%d sessions name it as their parent and stay: %s and %d more.\n", n, list, n-maxKeptByParent)
+		return err
+	}
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"xs/internal/source"
 	"xs/internal/testkit"
 )
 
@@ -218,55 +219,56 @@ func TestJudgeTable(t *testing.T) {
 	goneUnderList := filepath.Join(listedPrefix, "deleted-sub")
 
 	tests := []struct {
-		name     string
-		cwds     []string
-		unplaced bool
-		want     bool
+		name      string
+		cwds      []string
+		placement source.Placement
+		want      bool
 	}{
-		{name: "unplaced true", cwds: []string{allowedDir}, unplaced: true, want: true},
-		{name: "nil cwds", cwds: nil, want: true},
-		{name: "empty cwds", cwds: []string{}, want: true},
-		{name: "empty string cwd", cwds: []string{""}, want: true},
-		{name: "relative cwd", cwds: []string{"relative/path"}, want: true},
-		{name: "mixed valid and relative cwd", cwds: []string{allowedDir, "relative/path"}, want: true},
-		{name: "allowed folder", cwds: []string{allowedDir}, want: false},
-		{name: "listed exact /a/b", cwds: []string{listedPrefix}, want: true},
-		{name: "listed uncleaned /a/b/sub/..", cwds: []string{listedChild + "/.."}, want: true},
-		{name: "below listed /a/b/sub", cwds: []string{listedChild}, want: true},
-		{name: "sibling prefix /a/bc not below /a/b", cwds: []string{listedSibling}, want: false},
-		{name: "parent of listed /a", cwds: []string{listedParent}, want: false},
-		{name: "empty .xs-leave-out", cwds: []string{emptyMarkerDir}, want: true},
-		{name: "non-empty .xs-leave-out", cwds: []string{contentMarkerDir}, want: true},
-		{name: "ancestor .xs-leave-out", cwds: []string{ancestorChild}, want: true},
-		{name: "symlink .xs-leave-out", cwds: []string{symlinkMarkerDir}, want: true},
-		{name: "dangling symlink .xs-leave-out", cwds: []string{danglingMarkerDir}, want: true},
-		{name: "directory .xs-leave-out", cwds: []string{dirMarkerDir}, want: true},
-		{name: "symlink to marked dir", cwds: []string{linkToMarked}, want: true},
-		{name: "symlink to child of marked dir", cwds: []string{linkToMarkedChild}, want: true},
-		{name: "symlink to listed dir", cwds: []string{linkToListed}, want: true},
-		{name: "symlink under marked parent to allowed target", cwds: []string{linkUnderMarkedParent}, want: true},
-		{name: "symlink under listed parent to allowed target", cwds: []string{linkUnderListedParent}, want: true},
-		{name: "dangling symlink into marked ancestor", cwds: []string{danglingToMarked}, want: true},
-		{name: "dangling symlink into listed ancestor", cwds: []string{danglingToListed}, want: true},
-		{name: "relative dangling symlink behind symlinked ancestor", cwds: []string{relDanglingViaLink}, want: true},
-		{name: "folder below relative dangling symlink behind symlinked ancestor", cwds: []string{filepath.Join(relDanglingViaLink, "sub")}, want: true},
-		{name: "gone folder below good symlink", cwds: []string{filepath.Join(linkToAllowed, "gone", "sub")}, want: false},
-		{name: "symlink loop", cwds: []string{loopA}, want: true},
-		{name: "worktree with marker in main checkout", cwds: []string{wtMarked}, want: true},
-		{name: "worktree with main checkout on list", cwds: []string{wtListed}, want: true},
-		{name: "gone folder without list or marker", cwds: []string{goneAllowed}, want: false},
-		{name: "gone folder below marked ancestor", cwds: []string{goneUnderMarker}, want: true},
-		{name: "gone folder below listed ancestor", cwds: []string{goneUnderList}, want: true},
+		{name: "unplaced", cwds: []string{allowedDir}, placement: source.Unplaced, want: true},
+		{name: "invalid placement", cwds: []string{allowedDir}, placement: source.Placement(99), want: true},
+		{name: "nil cwds", cwds: nil, placement: source.Placed, want: true},
+		{name: "empty cwds", cwds: []string{}, placement: source.Placed, want: true},
+		{name: "empty string cwd", cwds: []string{""}, placement: source.Placed, want: true},
+		{name: "relative cwd", cwds: []string{"relative/path"}, placement: source.Placed, want: true},
+		{name: "mixed valid and relative cwd", cwds: []string{allowedDir, "relative/path"}, placement: source.Placed, want: true},
+		{name: "allowed folder", cwds: []string{allowedDir}, placement: source.Placed, want: false},
+		{name: "listed exact /a/b", cwds: []string{listedPrefix}, placement: source.Placed, want: true},
+		{name: "listed uncleaned /a/b/sub/..", cwds: []string{listedChild + "/.."}, placement: source.Placed, want: true},
+		{name: "below listed /a/b/sub", cwds: []string{listedChild}, placement: source.Placed, want: true},
+		{name: "sibling prefix /a/bc not below /a/b", cwds: []string{listedSibling}, placement: source.Placed, want: false},
+		{name: "parent of listed /a", cwds: []string{listedParent}, placement: source.Placed, want: false},
+		{name: "empty .xs-leave-out", cwds: []string{emptyMarkerDir}, placement: source.Placed, want: true},
+		{name: "non-empty .xs-leave-out", cwds: []string{contentMarkerDir}, placement: source.Placed, want: true},
+		{name: "ancestor .xs-leave-out", cwds: []string{ancestorChild}, placement: source.Placed, want: true},
+		{name: "symlink .xs-leave-out", cwds: []string{symlinkMarkerDir}, placement: source.Placed, want: true},
+		{name: "dangling symlink .xs-leave-out", cwds: []string{danglingMarkerDir}, placement: source.Placed, want: true},
+		{name: "directory .xs-leave-out", cwds: []string{dirMarkerDir}, placement: source.Placed, want: true},
+		{name: "symlink to marked dir", cwds: []string{linkToMarked}, placement: source.Placed, want: true},
+		{name: "symlink to child of marked dir", cwds: []string{linkToMarkedChild}, placement: source.Placed, want: true},
+		{name: "symlink to listed dir", cwds: []string{linkToListed}, placement: source.Placed, want: true},
+		{name: "symlink under marked parent to allowed target", cwds: []string{linkUnderMarkedParent}, placement: source.Placed, want: true},
+		{name: "symlink under listed parent to allowed target", cwds: []string{linkUnderListedParent}, placement: source.Placed, want: true},
+		{name: "dangling symlink into marked ancestor", cwds: []string{danglingToMarked}, placement: source.Placed, want: true},
+		{name: "dangling symlink into listed ancestor", cwds: []string{danglingToListed}, placement: source.Placed, want: true},
+		{name: "relative dangling symlink behind symlinked ancestor", cwds: []string{relDanglingViaLink}, placement: source.Placed, want: true},
+		{name: "folder below relative dangling symlink behind symlinked ancestor", cwds: []string{filepath.Join(relDanglingViaLink, "sub")}, placement: source.Placed, want: true},
+		{name: "gone folder below good symlink", cwds: []string{filepath.Join(linkToAllowed, "gone", "sub")}, placement: source.Placed, want: false},
+		{name: "symlink loop", cwds: []string{loopA}, placement: source.Placed, want: true},
+		{name: "worktree with marker in main checkout", cwds: []string{wtMarked}, placement: source.Placed, want: true},
+		{name: "worktree with main checkout on list", cwds: []string{wtListed}, placement: source.Placed, want: true},
+		{name: "gone folder without list or marker", cwds: []string{goneAllowed}, placement: source.Placed, want: false},
+		{name: "gone folder below marked ancestor", cwds: []string{goneUnderMarker}, placement: source.Placed, want: true},
+		{name: "gone folder below listed ancestor", cwds: []string{goneUnderList}, placement: source.Placed, want: true},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := Judge(ctx, dataDir, tc.cwds, tc.unplaced, Markers(nil))
+			got, err := Judge(ctx, dataDir, tc.cwds, tc.placement, Markers(nil))
 			if err != nil {
 				t.Fatalf("Judge() unexpected error: %v", err)
 			}
 			if got != tc.want {
-				t.Errorf("Judge(%v, unplaced=%v) = %v, want %v", tc.cwds, tc.unplaced, got, tc.want)
+				t.Errorf("Judge(%v, placement=%v) = %v, want %v", tc.cwds, tc.placement, got, tc.want)
 			}
 		})
 	}
@@ -277,14 +279,14 @@ func TestJudgeTable(t *testing.T) {
 	if err := Add(ctx, rootHeld, rootData, "/"); err != nil {
 		t.Fatalf("Add(/): %v", err)
 	}
-	if got, err := Judge(ctx, rootData, []string{allowedDir}, false, Markers(nil)); !got || err != nil {
+	if got, err := Judge(ctx, rootData, []string{allowedDir}, source.Placed, Markers(nil)); !got || err != nil {
 		t.Errorf("Judge with / on list = (%v, %v), want (true, nil)", got, err)
 	}
 
 	// Canceled context fails closed with error.
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if got, err := Judge(canceled, dataDir, []string{allowedDir}, false, Markers(nil)); !got || err == nil {
+	if got, err := Judge(canceled, dataDir, []string{allowedDir}, source.Placed, Markers(nil)); !got || err == nil {
 		t.Errorf("Judge(canceled) = (%v, %v), want (true, non-nil err)", got, err)
 	}
 }
@@ -301,12 +303,12 @@ func TestSessionWithThreeFoldersOneMarked(t *testing.T) {
 		mustMkdir(t, d)
 	}
 
-	if got, err := Judge(ctx, dataDir, []string{dirA, dirB, dirC}, false, Markers(nil)); got || err != nil {
+	if got, err := Judge(ctx, dataDir, []string{dirA, dirB, dirC}, source.Placed, Markers(nil)); got || err != nil {
 		t.Fatalf("Judge(all clean) = (%v, %v), want (false, nil)", got, err)
 	}
 
 	mustWriteFile(t, filepath.Join(dirB, MarkerName), "")
-	if got, err := Judge(ctx, dataDir, []string{dirA, dirB, dirC}, false, Markers(nil)); !got || err != nil {
+	if got, err := Judge(ctx, dataDir, []string{dirA, dirB, dirC}, source.Placed, Markers(nil)); !got || err != nil {
 		t.Fatalf("Judge(one marked) = (%v, %v), want (true, nil)", got, err)
 	}
 }
@@ -343,7 +345,7 @@ func TestMarkedAddDeleteAndUndo(t *testing.T) {
 	if err := os.Remove(marker); err != nil {
 		t.Fatalf("remove marker: %v", err)
 	}
-	if got, err := Judge(ctx, dataDir, []string{sub}, false, Markers(nil)); !got || err != nil {
+	if got, err := Judge(ctx, dataDir, []string{sub}, source.Placed, Markers(nil)); !got || err != nil {
 		t.Fatalf("after marker delete: Judge = (%v, %v), want (true, nil)", got, err)
 	}
 
@@ -351,7 +353,7 @@ func TestMarkedAddDeleteAndUndo(t *testing.T) {
 	if err := os.RemoveAll(proj); err != nil {
 		t.Fatalf("remove proj: %v", err)
 	}
-	if got, err := Judge(ctx, dataDir, []string{sub}, false, Markers(nil)); !got || err != nil {
+	if got, err := Judge(ctx, dataDir, []string{sub}, source.Placed, Markers(nil)); !got || err != nil {
 		t.Fatalf("after folder delete: Judge = (%v, %v), want (true, nil)", got, err)
 	}
 
@@ -359,7 +361,7 @@ func TestMarkedAddDeleteAndUndo(t *testing.T) {
 	if err := Undo(ctx, held, dataDir, proj); err != nil {
 		t.Fatalf("Undo(%s): %v", proj, err)
 	}
-	if got, err := Judge(ctx, dataDir, []string{sub}, false, Markers(nil)); got || err != nil {
+	if got, err := Judge(ctx, dataDir, []string{sub}, source.Placed, Markers(nil)); got || err != nil {
 		t.Fatalf("after Undo: Judge = (%v, %v), want (false, nil)", got, err)
 	}
 }
@@ -403,7 +405,7 @@ func TestMarkedWorktreePersistsAfterDeletion(t *testing.T) {
 	if err := os.Remove(marker); err != nil {
 		t.Fatalf("remove marker: %v", err)
 	}
-	if got, err := Judge(ctx, dataDir, []string{wtSub}, false, Markers(nil)); !got || err != nil {
+	if got, err := Judge(ctx, dataDir, []string{wtSub}, source.Placed, Markers(nil)); !got || err != nil {
 		t.Fatalf("after marker delete: Judge = (%v, %v), want (true, nil)", got, err)
 	}
 
@@ -411,7 +413,7 @@ func TestMarkedWorktreePersistsAfterDeletion(t *testing.T) {
 	if err := os.RemoveAll(wtDir); err != nil {
 		t.Fatalf("remove worktree: %v", err)
 	}
-	if got, err := Judge(ctx, dataDir, []string{wtSub}, false, Markers(nil)); !got || err != nil {
+	if got, err := Judge(ctx, dataDir, []string{wtSub}, source.Placed, Markers(nil)); !got || err != nil {
 		t.Fatalf("after worktree delete: Judge = (%v, %v), want (true, nil)", got, err)
 	}
 
@@ -421,7 +423,7 @@ func TestMarkedWorktreePersistsAfterDeletion(t *testing.T) {
 			t.Fatalf("Undo(%s): %v", d, err)
 		}
 	}
-	if got, err := Judge(ctx, dataDir, []string{wtSub}, false, Markers(nil)); got || err != nil {
+	if got, err := Judge(ctx, dataDir, []string{wtSub}, source.Placed, Markers(nil)); got || err != nil {
 		t.Fatalf("after Undo: Judge = (%v, %v), want (false, nil)", got, err)
 	}
 }
@@ -463,10 +465,10 @@ func TestMarkedSymlinkPersistsAfterDeletion(t *testing.T) {
 	if err := os.Remove(marker); err != nil {
 		t.Fatalf("remove marker: %v", err)
 	}
-	if got, err := Judge(ctx, dataDir, []string{link}, false, Markers(nil)); !got || err != nil {
+	if got, err := Judge(ctx, dataDir, []string{link}, source.Placed, Markers(nil)); !got || err != nil {
 		t.Fatalf("after marker delete: Judge(link) = (%v, %v), want (true, nil)", got, err)
 	}
-	if got, err := Judge(ctx, dataDir, []string{sub}, false, Markers(nil)); !got || err != nil {
+	if got, err := Judge(ctx, dataDir, []string{sub}, source.Placed, Markers(nil)); !got || err != nil {
 		t.Fatalf("after marker delete: Judge(sub) = (%v, %v), want (true, nil)", got, err)
 	}
 
@@ -474,7 +476,7 @@ func TestMarkedSymlinkPersistsAfterDeletion(t *testing.T) {
 	if err := os.Remove(link); err != nil {
 		t.Fatalf("remove link: %v", err)
 	}
-	if got, err := Judge(ctx, dataDir, []string{link}, false, Markers(nil)); !got || err != nil {
+	if got, err := Judge(ctx, dataDir, []string{link}, source.Placed, Markers(nil)); !got || err != nil {
 		t.Fatalf("after link delete: Judge(link) = (%v, %v), want (true, nil)", got, err)
 	}
 
@@ -484,7 +486,7 @@ func TestMarkedSymlinkPersistsAfterDeletion(t *testing.T) {
 			t.Fatalf("Undo(%s): %v", d, err)
 		}
 	}
-	if got, err := Judge(ctx, dataDir, []string{link}, false, Markers(nil)); got || err != nil {
+	if got, err := Judge(ctx, dataDir, []string{link}, source.Placed, Markers(nil)); got || err != nil {
 		t.Fatalf("after Undo: Judge(link) = (%v, %v), want (false, nil)", got, err)
 	}
 }
@@ -518,7 +520,7 @@ func TestUnsearchableFolderFailsClosed(t *testing.T) {
 				}
 				return nil, os.ErrNotExist
 			}
-			got, err := judge(ctx, dataDir, []string{"/fake/dir"}, false, tc.markers, fakeStat)
+			got, err := judge(ctx, dataDir, []string{"/fake/dir"}, source.Placed, tc.markers, fakeStat)
 			if err != nil {
 				t.Fatalf("judge() unexpected error: %v", err)
 			}
@@ -553,7 +555,7 @@ func TestJudgeAndMarkedWriteNoFiles(t *testing.T) {
 	beforeWork := snapshotTree(t, work)
 	beforeData := snapshotTree(t, emptyData)
 
-	if _, err := Judge(ctx, emptyData, []string{cleanDir, markedDir}, false, Markers(nil)); err != nil {
+	if _, err := Judge(ctx, emptyData, []string{cleanDir, markedDir}, source.Placed, Markers(nil)); err != nil {
 		t.Fatalf("Judge(absent data) error: %v", err)
 	}
 	if _, err := Marked([]string{cleanDir, markedDir}, Markers(nil)); err != nil {
@@ -573,7 +575,7 @@ func TestJudgeAndMarkedWriteNoFiles(t *testing.T) {
 		t.Fatalf("Add(): %v", err)
 	}
 	beforeData = snapshotTree(t, dataDir)
-	if _, err := Judge(ctx, dataDir, []string{cleanDir, markedDir}, false, Markers(nil)); err != nil {
+	if _, err := Judge(ctx, dataDir, []string{cleanDir, markedDir}, source.Placed, Markers(nil)); err != nil {
 		t.Fatalf("Judge(present data) error: %v", err)
 	}
 	if _, err := Marked([]string{cleanDir, markedDir}, Markers(nil)); err != nil {
@@ -614,7 +616,7 @@ func TestMarkersHelperAndRequiredNames(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, cwds := range [][]string{{cleanDir}, nil} {
-				if left, err := Judge(ctx, dataDir, cwds, false, tc.markers); !left || err == nil {
+				if left, err := Judge(ctx, dataDir, cwds, source.Placed, tc.markers); !left || err == nil {
 					t.Errorf("Judge(cwds=%v, markers=%v) = (%v, %v), want (true, error)", cwds, tc.markers, left, err)
 				}
 				if dirs, err := Marked(cwds, tc.markers); err == nil || dirs != nil {
@@ -626,7 +628,7 @@ func TestMarkersHelperAndRequiredNames(t *testing.T) {
 
 	// Invalid marker names fail closed.
 	for _, bad := range []string{"", ".", "..", "a/b", `a\b`, "a\x00b"} {
-		if left, err := Judge(ctx, dataDir, []string{cleanDir}, false, []string{bad}); !left || err == nil {
+		if left, err := Judge(ctx, dataDir, []string{cleanDir}, source.Placed, []string{bad}); !left || err == nil {
 			t.Errorf("Judge(bad=%q) = (%v, %v), want (true, error)", bad, left, err)
 		}
 		if dirs, err := Marked([]string{cleanDir}, []string{bad}); err == nil || dirs != nil {
@@ -646,7 +648,7 @@ func TestExtraMarkerBehavior(t *testing.T) {
 	// Built-in .xs-leave-out cannot be dropped even if caller passes only ".private".
 	builtinDir := filepath.Join(home, "with-builtin")
 	mustWriteFile(t, filepath.Join(builtinDir, MarkerName), "")
-	if left, err := Judge(ctx, dataDir, []string{builtinDir}, false, []string{".private"}); !left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{builtinDir}, source.Placed, []string{".private"}); !left || err != nil {
 		t.Errorf("Judge(%s with only .private passed) = (%v, %v), want (true, nil)", MarkerName, left, err)
 	}
 	if dirs, err := Marked([]string{builtinDir}, []string{".private"}); err != nil || !reflect.DeepEqual(dirs, []string{builtinDir}) {
@@ -656,13 +658,13 @@ func TestExtraMarkerBehavior(t *testing.T) {
 	// Legacy .noscan is ignored unless listed in markers or on the left-out list.
 	noscanDir := filepath.Join(home, "with-noscan")
 	mustWriteFile(t, filepath.Join(noscanDir, ".noscan"), "")
-	if left, err := Judge(ctx, dataDir, []string{noscanDir}, false, Markers(nil)); left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{noscanDir}, source.Placed, Markers(nil)); left || err != nil {
 		t.Errorf("Judge(.noscan with default markers) = (%v, %v), want (false, nil)", left, err)
 	}
 	if dirs, err := Marked([]string{noscanDir}, Markers(nil)); err != nil || len(dirs) != 0 {
 		t.Errorf("Marked(.noscan with default markers) = (%v, %v), want empty", dirs, err)
 	}
-	if left, err := Judge(ctx, dataDir, []string{noscanDir}, false, Markers([]string{".noscan"})); !left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{noscanDir}, source.Placed, Markers([]string{".noscan"})); !left || err != nil {
 		t.Errorf("Judge(.noscan with .noscan marker) = (%v, %v), want (true, nil)", left, err)
 	}
 	if dirs, err := Marked([]string{noscanDir}, Markers([]string{".noscan"})); err != nil || !reflect.DeepEqual(dirs, []string{noscanDir}) {
@@ -672,7 +674,7 @@ func TestExtraMarkerBehavior(t *testing.T) {
 	if err := Add(ctx, held, dataDir, noscanDir); err != nil {
 		t.Fatalf("Add(noscanDir): %v", err)
 	}
-	if left, err := Judge(ctx, dataDir, []string{noscanDir}, false, Markers(nil)); !left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{noscanDir}, source.Placed, Markers(nil)); !left || err != nil {
 		t.Errorf("Judge(listed .noscan with default markers) = (%v, %v), want (true, nil)", left, err)
 	}
 
@@ -714,7 +716,7 @@ func TestExtraMarkerBehavior(t *testing.T) {
 		{"worktree", wtDir, []string{mainRepo, wtDir}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if left, err := Judge(ctx, dataDir, []string{tc.dir}, false, markers); !left || err != nil {
+			if left, err := Judge(ctx, dataDir, []string{tc.dir}, source.Placed, markers); !left || err != nil {
 				t.Errorf("Judge(%s) = (%v, %v), want (true, nil)", tc.dir, left, err)
 			}
 			slices.Sort(tc.want)
@@ -722,9 +724,66 @@ func TestExtraMarkerBehavior(t *testing.T) {
 				t.Errorf("Marked(%s) = (%v, %v), want %v", tc.dir, dirs, err, tc.want)
 			}
 			// Without .private in markers, the folder is not marked.
-			if left, err := Judge(ctx, dataDir, []string{tc.dir}, false, Markers(nil)); left || err != nil {
+			if left, err := Judge(ctx, dataDir, []string{tc.dir}, source.Placed, Markers(nil)); left || err != nil {
 				t.Errorf("Judge(%s, default markers) = (%v, %v), want (false, nil)", tc.dir, left, err)
 			}
 		})
+	}
+}
+
+func TestJudgeMainGone(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	dataDir := filepath.Join(home, "data")
+	allowed := filepath.Join(home, "allowed")
+	other := filepath.Join(home, "other")
+	marked := filepath.Join(home, "marked")
+	for _, d := range []string{allowed, other, marked} {
+		mustMkdir(t, d)
+	}
+	mustWriteFile(t, filepath.Join(marked, MarkerName), "")
+
+	// Empty list: MainGone is placed by its helpers' folders.
+	if left, err := Judge(ctx, dataDir, []string{allowed}, source.MainGone, Markers(nil)); left || err != nil {
+		t.Fatalf("empty list MainGone(allowed) = (%v, %v), want (false, nil)", left, err)
+	}
+	if left, err := Judge(ctx, dataDir, []string{marked}, source.MainGone, Markers(nil)); !left || err != nil {
+		t.Fatalf("empty list MainGone(marked) = (%v, %v), want (true, nil)", left, err)
+	}
+	if left, err := Judge(ctx, dataDir, nil, source.MainGone, Markers(nil)); !left || err != nil {
+		t.Fatalf("empty list MainGone(nil cwds) = (%v, %v), want (true, nil)", left, err)
+	}
+	if left, err := Judge(ctx, dataDir, []string{allowed}, source.Placement(42), Markers(nil)); !left || err != nil {
+		t.Fatalf("invalid placement = (%v, %v), want (true, nil)", left, err)
+	}
+
+	// Non-empty list: any entry leaves all MainGone sessions out.
+	held := takeTestLock(t, dataDir)
+	if err := Add(ctx, held, dataDir, other); err != nil {
+		t.Fatalf("Add(other): %v", err)
+	}
+	if left, err := Judge(ctx, dataDir, []string{allowed}, source.MainGone, Markers(nil)); !left || err != nil {
+		t.Fatalf("non-empty list MainGone(allowed) = (%v, %v), want (true, nil)", left, err)
+	}
+	// Placed session in allowed folder is unaffected.
+	if left, err := Judge(ctx, dataDir, []string{allowed}, source.Placed, Markers(nil)); left || err != nil {
+		t.Fatalf("non-empty list Placed(allowed) = (%v, %v), want (false, nil)", left, err)
+	}
+
+	// Undo makes list empty again: MainGone is allowed again.
+	if err := Undo(ctx, held, dataDir, other); err != nil {
+		t.Fatalf("Undo(other): %v", err)
+	}
+	if left, err := Judge(ctx, dataDir, []string{allowed}, source.MainGone, Markers(nil)); left || err != nil {
+		t.Fatalf("after Undo MainGone(allowed) = (%v, %v), want (false, nil)", left, err)
+	}
+
+	// Zero value of Placement is Unplaced and fails closed even on an empty list.
+	var zero source.Placement
+	if zero != source.Unplaced {
+		t.Fatalf("zero Placement = %v, want Unplaced", zero)
+	}
+	if left, err := Judge(ctx, dataDir, []string{allowed}, zero, Markers(nil)); !left || err != nil {
+		t.Fatalf("zero Placement = (%v, %v), want (true, nil)", left, err)
 	}
 }

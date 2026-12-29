@@ -8,7 +8,7 @@ import (
 	"xs/internal/lock"
 )
 
-// RemoveSession deletes id and any same-source sessions whose parent is id in
+// RemoveSession deletes id and any same-source subagents whose parent is id in
 // a single transaction under the caller's held lock. Turns, folders, and FTS5
 // entries follow via cascade and triggers. An absent id is not an error.
 func (db *DB) RemoveSession(ctx context.Context, held *lock.Held, id core.SessionID) error {
@@ -25,8 +25,8 @@ func (db *DB) RemoveSession(ctx context.Context, held *lock.Held, id core.Sessio
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM sessions WHERE id = ? OR (source = ? AND parent = ?)`,
-		sid, id.Source, sid,
+		`DELETE FROM sessions WHERE id = ? OR (source = ? AND parent = ? AND kind = ?)`,
+		sid, id.Source, sid, string(core.KindSubagent),
 	); err != nil {
 		return ctxErr(ctx, fmt.Sprintf("remove session %q: delete", sid), err)
 	}

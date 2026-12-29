@@ -43,7 +43,7 @@ func findHits(t *testing.T, dataDir, word string) int {
 		t.Fatalf("OpenRead: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	res, err := search.Find(context.Background(), db, dataDir, word, search.Filter{AllRooms: true}, 10, leaveout.Markers(nil))
+	res, err := search.Find(context.Background(), db, dataDir, word, (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 10, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("search.Find(%q): %v", word, err)
 	}

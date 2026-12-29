@@ -20,21 +20,21 @@ import (
 
 func readDocExample(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "worker-format.md"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "session-format.md"))
 	if err != nil {
-		t.Fatalf("read worker-format.md: %v", err)
+		t.Fatalf("read session-format.md: %v", err)
 	}
 	const startTag = "```jsonl\n"
 	_, rest, ok := strings.Cut(string(data), startTag)
 	if !ok {
-		t.Fatalf("worker-format.md missing %q block", startTag)
+		t.Fatalf("session-format.md missing %q block", startTag)
 	}
 	block, _, ok := strings.Cut(rest, "```")
 	if !ok {
-		t.Fatalf("worker-format.md unclosed jsonl code block")
+		t.Fatalf("session-format.md unclosed jsonl code block")
 	}
 	if strings.Contains(rest[len(block)+3:], startTag) {
-		t.Fatalf("worker-format.md must contain exactly one jsonl example block")
+		t.Fatalf("session-format.md must contain exactly one jsonl example block")
 	}
 	return block
 }
@@ -96,7 +96,7 @@ func TestParseDocExample(t *testing.T) {
 		Cwds:     []string{"/workspace/widgets"},
 		Turns: []core.Turn{
 			{Seq: 1, Time: mustTime(t, "2026-04-01T10:00:01Z"), Role: core.RoleUser, Model: "example-model-1", Text: "Fix the parser crash on empty input."},
-			{Seq: 2, Time: mustTime(t, "2026-04-01T10:00:02Z"), Role: core.RoleHarness, Model: "example-model-1", Text: "Check workspace files first."},
+			{Seq: 2, Time: mustTime(t, "2026-04-01T10:00:02Z"), Role: core.RoleSystem, Model: "example-model-1", Text: "Check workspace files first."},
 			{Seq: 3, Time: mustTime(t, "2026-04-01T10:00:03Z"), Role: core.RoleAssistant, Model: "example-model-2", Text: "I will run the unit tests."},
 			{Seq: 4, Time: mustTime(t, "2026-04-01T10:00:04Z"), Role: core.RoleToolCall, Tool: "shell", Model: "example-model-1", Text: "go test ./..."},
 			{Seq: 5, Time: mustTime(t, "2026-04-01T10:00:05Z"), Role: core.RoleToolResult, Tool: "shell", Model: "example-model-1", Text: "ok acme/widgets", IsError: false},
@@ -380,12 +380,16 @@ func TestCwds(t *testing.T) {
 					it.Files = append(it.Files, source.File{Rel: rel})
 				}
 			}
-			cwds, unplaced, err := src.Cwds(ctx, it, memOpener(tc.files))
+			cwds, placement, err := src.Cwds(ctx, it, memOpener(tc.files))
 			if err != nil {
 				t.Fatalf("Cwds() error = %v", err)
 			}
-			if unplaced != tc.wantUnplaced {
-				t.Errorf("unplaced = %v, want %v", unplaced, tc.wantUnplaced)
+			wantPlacement := source.Placed
+			if tc.wantUnplaced {
+				wantPlacement = source.Unplaced
+			}
+			if placement != wantPlacement {
+				t.Errorf("placement = %v, want %v", placement, wantPlacement)
 			}
 			if !reflect.DeepEqual(cwds, tc.wantCwds) {
 				t.Errorf("cwds = %v, want %v", cwds, tc.wantCwds)
@@ -404,8 +408,8 @@ func TestInvalidProjectAndEscapedErrorName(t *testing.T) {
 		if _, err := src.Parse(ctx, it, memOpener(map[string]string{"j.jsonl": content})); err == nil || !strings.Contains(err.Error(), `"j.jsonl"`) {
 			t.Errorf("Parse(project=%q) error = %v, want error naming file", proj, err)
 		}
-		if _, unplaced, err := src.Cwds(ctx, it, memOpener(map[string]string{"j.jsonl": content})); err != nil || !unplaced {
-			t.Errorf("Cwds(project=%q) = (unplaced=%v, err=%v), want (true, nil)", proj, unplaced, err)
+		if _, placement, err := src.Cwds(ctx, it, memOpener(map[string]string{"j.jsonl": content})); err != nil || placement != source.Unplaced {
+			t.Errorf("Cwds(project=%q) = (placement=%v, err=%v), want (unplaced, nil)", proj, placement, err)
 		}
 	}
 
@@ -649,5 +653,228 @@ func TestListErrRoot(t *testing.T) {
 	}
 	if _, err := New("workers", drop, true).List(context.Background()); err == nil || errors.Is(err, source.ErrRoot) {
 		t.Errorf("List(unreadable subdir) err = %v, want non-nil without source.ErrRoot", err)
+	}
+}
+
+func TestFolderProjectAndCwdLimit(t *testing.T) {
+	ctx := context.Background()
+	src := New("runs", "", true)
+	it := source.Item{ID: core.SessionID{Source: "runs", Native: "j"}, Files: []source.File{{Rel: "j.jsonl"}}}
+
+	cases := []struct {
+		name     string
+		header   string
+		wantRoom string
+		wantErr  bool
+	}{
+		{
+			name:     "folder_only",
+			header:   `{"type":"session","version":1,"engine":"e","folder":"acme/app","cwd":"/w"}`,
+			wantRoom: "acme/app",
+		},
+		{
+			name:     "project_only",
+			header:   `{"type":"session","version":1,"engine":"e","project":"acme/old","cwd":"/w"}`,
+			wantRoom: "acme/old",
+		},
+		{
+			name:     "both_folder_wins",
+			header:   `{"type":"session","version":1,"engine":"e","folder":"acme/new","project":"acme/old","cwd":"/w"}`,
+			wantRoom: "acme/new",
+		},
+		{
+			name:     "empty_folder_falls_back_to_project",
+			header:   `{"type":"session","version":1,"engine":"e","folder":"","project":"acme/old","cwd":"/w"}`,
+			wantRoom: "acme/old",
+		},
+		{
+			name:     "folder_with_empty_project",
+			header:   `{"type":"session","version":1,"engine":"e","folder":"acme/new","project":"","cwd":"/w"}`,
+			wantRoom: "acme/new",
+		},
+		{
+			name:     "neither_leaves_room_empty",
+			header:   `{"type":"session","version":1,"engine":"e","cwd":"/w/sub"}`,
+			wantRoom: "",
+		},
+		{
+			name:     "both_empty_leaves_room_empty",
+			header:   `{"type":"session","version":1,"engine":"e","folder":"","project":"","cwd":"/w/sub"}`,
+			wantRoom: "",
+		},
+		{
+			name:     "folder_capped_at_200",
+			header:   `{"type":"session","version":1,"engine":"e","folder":"` + strings.Repeat("f", 250) + `","cwd":"/w"}`,
+			wantRoom: strings.Repeat("f", 200),
+		},
+		{
+			name:    "invalid_folder_chars",
+			header:  `{"type":"session","version":1,"engine":"e","folder":"a b","cwd":"/w"}`,
+			wantErr: true,
+		},
+		{
+			name:     "cwd_4096_accepted",
+			header:   `{"type":"session","version":1,"engine":"e","cwd":"/` + strings.Repeat("a", 4095) + `"}`,
+			wantRoom: "",
+		},
+		{
+			name:    "cwd_4097_rejected",
+			header:  `{"type":"session","version":1,"engine":"e","cwd":"/` + strings.Repeat("a", 4096) + `"}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"j.jsonl": tc.header + "\n"}
+			sessions, err := src.Parse(ctx, it, memOpener(files))
+			_, placement, cerr := src.Cwds(ctx, it, memOpener(files))
+			if cerr != nil {
+				t.Fatalf("Cwds() err = %v", cerr)
+			}
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("Parse() succeeded, want error")
+				}
+				if placement != source.Unplaced {
+					t.Errorf("Cwds() placement = %v, want Unplaced", placement)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Parse() err = %v", err)
+			}
+			if placement != source.Placed {
+				t.Errorf("Cwds() placement = %v, want Placed", placement)
+			}
+			if len(sessions) != 1 || sessions[0].Room != tc.wantRoom {
+				t.Errorf("Room = %q, want %q", sessions[0].Room, tc.wantRoom)
+			}
+		})
+	}
+}
+
+func TestAttendedMatrixAndInvalid(t *testing.T) {
+	ctx := context.Background()
+	it := source.Item{ID: core.SessionID{Source: "runs", Native: "j"}, Files: []source.File{{Rel: "j.jsonl"}}}
+
+	cases := []struct {
+		name           string
+		sourceUnattend bool
+		field          string
+		wantUnattend   bool
+		wantKind       core.Kind
+	}{
+		{"unattended_src_true", true, `,"attended":true`, true, core.KindJob},
+		{"unattended_src_false", true, `,"attended":false`, true, core.KindJob},
+		{"unattended_src_missing", true, ``, true, core.KindJob},
+		{"unattended_src_null", true, `,"attended":null`, true, core.KindJob},
+		{"attended_src_true", false, `,"attended":true`, false, core.KindConversation},
+		{"attended_src_false", false, `,"attended":false`, true, core.KindJob},
+		{"attended_src_missing", false, ``, false, core.KindJob},
+		{"attended_src_null", false, `,"attended":null`, false, core.KindJob},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := New("runs", "", tc.sourceUnattend)
+			body := `{"type":"session","version":1,"engine":"e","cwd":"/w"` + tc.field + "}\n"
+			sessions, err := src.Parse(ctx, it, memOpener(map[string]string{"j.jsonl": body}))
+			if err != nil {
+				t.Fatalf("Parse() err = %v", err)
+			}
+			s := sessions[0]
+			if s.Worker != tc.wantUnattend || s.Kind != tc.wantKind {
+				t.Errorf("got (Worker=%v, Kind=%q), want (Worker=%v, Kind=%q)", s.Worker, s.Kind, tc.wantUnattend, tc.wantKind)
+			}
+		})
+	}
+
+	src := New("runs", "", false)
+	for _, bad := range []string{`"true"`, `1`, `0`, `{}`, `[]`} {
+		body := `{"type":"session","version":1,"engine":"e","cwd":"/w","attended":` + bad + "}\n"
+		if _, err := src.Parse(ctx, it, memOpener(map[string]string{"j.jsonl": body})); err == nil {
+			t.Errorf("Parse(attended=%s) succeeded, want error", bad)
+		}
+		if _, placement, err := src.Cwds(ctx, it, memOpener(map[string]string{"j.jsonl": body})); err != nil || placement != source.Unplaced {
+			t.Errorf("Cwds(attended=%s) = (%v, %v), want (Unplaced, nil)", bad, placement, err)
+		}
+	}
+}
+
+func TestParentValidationAndTurnFields(t *testing.T) {
+	ctx := context.Background()
+	src := New("runs", "", false)
+	it := source.Item{ID: core.SessionID{Source: "runs", Native: "j"}, Files: []source.File{{Rel: "j.jsonl"}}}
+
+	maxParent := "claude:" + strings.Repeat("a", 300-len("claude:"))
+	overParent := "claude:" + strings.Repeat("a", 301-len("claude:"))
+	cases := []struct {
+		name       string
+		parentJSON string
+		wantParent string
+	}{
+		{"valid_id", `"claude:0b7e2c14"`, "claude:0b7e2c14"},
+		{"exactly_300", `"` + maxParent + `"`, maxParent},
+		{"over_300_ignored", `"` + overParent + `"`, ""},
+		{"no_colon_ignored", `"0b7e2c14"`, ""},
+		{"slash_ignored", `"claude:a/b"`, ""},
+		{"space_ignored", `"claude:a b"`, ""},
+		{"empty_ignored", `""`, ""},
+		{"null_ignored", `null`, ""},
+		{"number_ignored", `123`, ""},
+		{"object_ignored", `{"id":"claude:1"}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"type":"session","version":1,"engine":"e","cwd":"/w","kind":"subagent","parent":` + tc.parentJSON + "}\n" +
+				`{"type":"turn","time":"2026-04-01T10:00:01Z","role":"user","text":"hello","parent":123,"attended":"yes"}` + "\n"
+			sessions, err := src.Parse(ctx, it, memOpener(map[string]string{"j.jsonl": body}))
+			if err != nil {
+				t.Fatalf("Parse() err = %v", err)
+			}
+			s := sessions[0]
+			if s.Parent != tc.wantParent {
+				t.Errorf("Parent = %q, want %q", s.Parent, tc.wantParent)
+			}
+			if s.Kind != core.KindJob {
+				t.Errorf("Kind = %q, want job (file kind must be ignored)", s.Kind)
+			}
+			if s.Skipped != 0 || len(s.Turns) != 1 {
+				t.Errorf("turn with parent/attended skipped: Skipped=%d len(Turns)=%d, want 0 and 1", s.Skipped, len(s.Turns))
+			}
+		})
+	}
+}
+
+func TestParseLegacyHarnessRole(t *testing.T) {
+	src := New("runs", "", false)
+	it := source.Item{ID: core.SessionID{Source: "runs", Native: "legacy"}, Files: []source.File{{Rel: "legacy.jsonl"}}}
+	body := strings.Join([]string{
+		`{"type":"session","version":1,"engine":"e","cwd":"/w","started":"2026-04-01T10:00:00Z"}`,
+		`{"type":"turn","time":"2026-04-01T10:00:01Z","role":"harness","text":"old notice"}`,
+		`{"type":"turn","time":"2026-04-01T10:00:02Z","role":"system","text":"new notice"}`,
+		`{"type":"turn","time":"2026-04-01T10:00:03Z","role":"alien","text":"skip me"}`,
+	}, "\n") + "\n"
+
+	sessions, err := src.Parse(context.Background(), it, memOpener(map[string]string{"legacy.jsonl": body}))
+	if err != nil {
+		t.Fatalf("Parse() err = %v", err)
+	}
+	if len(sessions) != 1 {
+		t.Fatalf("len(sessions) = %d, want 1", len(sessions))
+	}
+	s := sessions[0]
+	if s.Skipped != 1 {
+		t.Errorf("Skipped = %d, want 1", s.Skipped)
+	}
+	if len(s.Turns) != 2 {
+		t.Fatalf("len(Turns) = %d, want 2: %+v", len(s.Turns), s.Turns)
+	}
+	if s.Turns[0].Role != core.RoleSystem || s.Turns[0].Seq != 1 || s.Turns[0].Text != "old notice" {
+		t.Errorf("turn 0 = %+v, want Role=system Seq=1", s.Turns[0])
+	}
+	if s.Turns[1].Role != core.RoleSystem || s.Turns[1].Seq != 2 || s.Turns[1].Text != "new notice" {
+		t.Errorf("turn 1 = %+v, want Role=system Seq=2", s.Turns[1])
 	}
 }

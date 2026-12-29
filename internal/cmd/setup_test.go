@@ -166,7 +166,7 @@ func TestSetupRefusalsAndArgs(t *testing.T) {
 
 	t.Run("args_rejected", func(t *testing.T) {
 		testkit.Env(t)
-		for _, args := range [][]string{{"extra"}, {"--yes"}, {"-h"}} {
+		for _, args := range [][]string{{"extra"}, {"--yes"}} {
 			var out, errBuf bytes.Buffer
 			if code := Setup(ctx, IO{Out: &out, Err: &errBuf}, args); code != ExitUsage {
 				t.Errorf("Setup(%v) = %d, want %d", args, code, ExitUsage)
@@ -174,6 +174,13 @@ func TestSetupRefusalsAndArgs(t *testing.T) {
 			if out.Len() != 0 || !strings.Contains(errBuf.String(), "Usage:") {
 				t.Errorf("Setup(%v) out=%q err=%q", args, out.String(), errBuf.String())
 			}
+		}
+		var out, errBuf bytes.Buffer
+		if code := Setup(ctx, IO{Out: &out, Err: &errBuf}, []string{"-h"}); code != ExitOK {
+			t.Errorf("Setup([-h]) = %d, want %d", code, ExitOK)
+		}
+		if out.Len() == 0 || errBuf.Len() != 0 {
+			t.Errorf("Setup([-h]) out=%q err=%q, want non-empty stdout and empty stderr", out.String(), errBuf.String())
 		}
 	})
 }
@@ -954,7 +961,7 @@ func TestSetupGuideBesideSymlink(t *testing.T) {
 }
 
 func TestPagesShowTheSetupLines(t *testing.T) {
-	for _, page := range []string{"docs/guide.md", "docs/for-your-ai.md", "docs/install.md"} {
+	for _, page := range []string{"docs/guide.md", "docs/for-your-ai.md"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", page))
 		if err != nil {
 			t.Fatal(err)

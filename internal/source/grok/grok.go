@@ -210,15 +210,16 @@ func (s *Source) Open(ctx context.Context, _ source.Item, f source.File) (io.Rea
 }
 
 // Cwds returns every folder referenced by it: both the percent-decoded session
-// directory name (when absolute) and info.cwd from summary.json. unplaced is true
-// when summary.json is missing, invalid, lacks info.cwd, marks session_kind as
-// "subagent", or when neither gives an absolute path or no chat history file is present.
-func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, bool, error) {
+// directory name (when absolute) and info.cwd from summary.json. Placement is
+// source.Unplaced when summary.json is missing, invalid, lacks info.cwd, marks
+// session_kind as "subagent", or when neither gives an absolute path or no chat
+// history file is present.
+func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, source.Placement, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, true, fmt.Errorf("grok cwds %s: %w", it.ID, err)
+		return nil, source.Unplaced, fmt.Errorf("grok cwds %s: %w", it.ID, err)
 	}
 	if open == nil {
-		return nil, true, fmt.Errorf("grok cwds %s: nil opener", it.ID)
+		return nil, source.Unplaced, fmt.Errorf("grok cwds %s: nil opener", it.ID)
 	}
 
 	var (
@@ -249,7 +250,7 @@ func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) (
 		}
 		hasSummary = true
 		if err := ctx.Err(); err != nil {
-			return mergeCwds(summaryCwds, folderCwds), true, fmt.Errorf("grok cwds %s: %w", it.ID, err)
+			return mergeCwds(summaryCwds, folderCwds), source.Unplaced, fmt.Errorf("grok cwds %s: %w", it.ID, err)
 		}
 		sum, valid, err := readSummary(ctx, open, f)
 		if err != nil {
@@ -279,10 +280,10 @@ func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) (
 	}
 
 	cwds := mergeCwds(summaryCwds, folderCwds)
-	if !hasSummary || !hasHistory || len(cwds) == 0 {
-		unplaced = true
+	if !hasSummary || !hasHistory || len(cwds) == 0 || unplaced {
+		return cwds, source.Unplaced, errors.Join(errs...)
 	}
-	return cwds, unplaced, errors.Join(errs...)
+	return cwds, source.Placed, errors.Join(errs...)
 }
 
 func mergeCwds(summaryCwds, folderCwds []string) []string {

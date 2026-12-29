@@ -18,7 +18,7 @@ import (
 	"xs/internal/rooms"
 )
 
-const sameSourceParentSQL = `parent != '' AND substr(parent, 1, length(source)+1) = source || ':'`
+const sameSourceParentSQL = `kind = 'subagent' AND parent != '' AND substr(parent, 1, length(source)+1) = source || ':'`
 
 // Session records id in forgotten.json, removes it and its subagents from the
 // index, deletes its raw copies and state file, and cleans up leftovers and

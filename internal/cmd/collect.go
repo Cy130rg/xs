@@ -44,6 +44,9 @@ func isSymlink(path string) bool {
 
 // Collect copies, scrubs, indexes, and packs sessions across configured sources.
 func Collect(ctx context.Context, io IO, args []string) int {
+	if helpAsked(args) {
+		return writeHelp(io.Out, "collect", nil)
+	}
 	if len(args) != 0 {
 		_, _ = fmt.Fprintln(io.Err, "Usage: xs collect")
 		return ExitUsage
@@ -78,6 +81,11 @@ func Collect(ctx context.Context, io IO, args []string) int {
 	rep, err := collect.Run(ctx, held, cfg, sources, clock())
 	for _, k := range slices.Sorted(maps.Keys(rep.Done)) {
 		_, _ = fmt.Fprintf(io.Out, "%s %d\n", SanitizeLine(k), rep.Done[k])
+	}
+	if rep.MainGoneLeftOut == 1 {
+		_, _ = fmt.Fprintln(io.Out, "1 session left out: its main conversation is gone and a folder is left out, so xs can't tell whether it belongs to it")
+	} else if rep.MainGoneLeftOut > 1 {
+		_, _ = fmt.Fprintf(io.Out, "%d sessions left out: their main conversation is gone and a folder is left out, so xs can't tell whether they belong to it\n", rep.MainGoneLeftOut)
 	}
 	for _, p := range rep.Gone {
 		_, _ = fmt.Fprintln(io.Err, SanitizeLine("collect: the source folder "+p+" is gone"))

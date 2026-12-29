@@ -17,6 +17,9 @@ const maxScrubInput = 64 << 20
 // and scrub.Guess in order. It requires settings.json to exist as a regular
 // file, opens no index, takes no lock, writes no file, and prints no notice.
 func Scrub(ctx context.Context, streams IO, args []string) int {
+	if helpAsked(args) {
+		return writeHelp(streams.Out, "scrub", nil)
+	}
 	if len(args) != 0 {
 		_, _ = fmt.Fprintln(streams.Err, "Usage: xs scrub")
 		return ExitUsage

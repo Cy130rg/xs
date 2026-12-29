@@ -17,13 +17,11 @@ var rebuildLockWait = 10 * time.Second
 // Rebuild builds a fresh search index beside the active one from raw copies.
 func Rebuild(ctx context.Context, io IO, args []string) int {
 	fs := flag.NewFlagSet("rebuild", flag.ContinueOnError)
-	fs.SetOutput(io.Err)
-	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
-		return ExitOK
-	} else if err != nil || fs.NArg() != 0 {
-		if err == nil {
-			_, _ = fmt.Fprintln(io.Err, "Usage: xs rebuild")
-		}
+	quietFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return flagResult(io, "rebuild", fs, err)
+	} else if fs.NArg() != 0 {
+		_, _ = fmt.Fprintln(io.Err, "Usage: xs rebuild")
 		return ExitUsage
 	}
 	fail := func(err error) int {

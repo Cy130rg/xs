@@ -571,3 +571,264 @@ func TestMarshalPreservesRoomsKey(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadSourceFlags(t *testing.T) {
+	home := testkit.Env(t)
+	settingsDir := filepath.Join(home, ".config", "xs")
+	if err := os.MkdirAll(settingsDir, 0o700); err != nil {
+		t.Fatalf("mkdir settings: %v", err)
+	}
+
+	cases := []struct {
+		name       string
+		kind       string
+		extra      string
+		wantWorker bool
+		wantHidden bool
+	}{
+		{"claude_worker_true", "claude", `,"worker":true`, true, true},
+		{"claude_worker_false", "claude", `,"worker":false`, false, false},
+		{"worker_worker_true", "worker", `,"worker":true`, true, true},
+		{"worker_worker_false", "worker", `,"worker":false`, false, false},
+		{"session_format_worker_true", "session-format", `,"worker":true`, true, true},
+		{"session_format_worker_false", "session-format", `,"worker":false`, false, false},
+
+		{"claude_none", "claude", ``, false, false},
+		{"worker_none", "worker", ``, true, false},
+		{"session_format_none", "session-format", ``, true, false},
+
+		{"session_format_unattended_true", "session-format", `,"unattended":true`, true, false},
+		{"session_format_unattended_false", "session-format", `,"unattended":false`, false, false},
+		{"session_format_unattended_null", "session-format", `,"unattended":null`, true, false},
+		{"worker_unattended_null", "worker", `,"unattended":null`, true, false},
+		{"session_format_worker_null", "session-format", `,"worker":null`, true, false},
+		{"claude_unattended_null", "claude", `,"unattended":null`, false, false},
+
+		{"claude_hidden_true", "claude", `,"hidden":true`, false, true},
+		{"session_format_hidden_true", "session-format", `,"hidden":true`, true, true},
+		{"worker_hidden_true", "worker", `,"hidden":true`, true, true},
+		{"session_format_hidden_false", "session-format", `,"hidden":false`, true, false},
+
+		{"claude_unattended_true_hidden_false", "claude", `,"unattended":true,"hidden":false`, true, false},
+		{"claude_unattended_false_hidden_true", "claude", `,"unattended":false,"hidden":true`, false, true},
+		{"session_format_unattended_false_hidden_true", "session-format", `,"unattended":false,"hidden":true`, false, true},
+		{"session_format_unattended_true_hidden_false", "session-format", `,"unattended":true,"hidden":false`, true, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"sources":[{"name":"src","kind":"` + tc.kind + `","path":"/example/dir"` + tc.extra + `}]}`
+			if err := os.WriteFile(SettingsFile(settingsDir), []byte(body), 0o600); err != nil {
+				t.Fatalf("write settings: %v", err)
+			}
+			cfg, _, err := Load(context.Background())
+			if err != nil {
+				t.Fatalf("Load(%s): %v", body, err)
+			}
+			if len(cfg.Sources) != 1 {
+				t.Fatalf("len(Sources) = %d, want 1", len(cfg.Sources))
+			}
+			got := cfg.Sources[0]
+			if got.Worker != tc.wantWorker || got.Hidden != tc.wantHidden {
+				t.Errorf("Source = (Worker=%v, Hidden=%v), want (Worker=%v, Hidden=%v) for %s",
+					got.Worker, got.Hidden, tc.wantWorker, tc.wantHidden, body)
+			}
+		})
+	}
+}
+
+func TestLoadSourceWorkerConflict(t *testing.T) {
+	home := testkit.Env(t)
+	settingsDir := filepath.Join(home, ".config", "xs")
+	if err := os.MkdirAll(settingsDir, 0o700); err != nil {
+		t.Fatalf("mkdir settings: %v", err)
+	}
+
+	cases := []struct {
+		name  string
+		extra string
+	}{
+		{"worker_true_unattended_true", `,"worker":true,"unattended":true`},
+		{"worker_false_unattended_false", `,"worker":false,"unattended":false`},
+		{"worker_true_hidden_true", `,"worker":true,"hidden":true`},
+		{"worker_false_hidden_false", `,"worker":false,"hidden":false`},
+		{"all_three_false", `,"worker":false,"unattended":false,"hidden":false`},
+		{"worker_null_unattended_false", `,"worker":null,"unattended":false`},
+		{"worker_false_hidden_null", `,"worker":false,"hidden":null`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srcJSON := `{"name":"drop-one","kind":"session-format","path":"/example/drop"` + tc.extra + `}`
+			body := `{"sources":[` + srcJSON + `]}`
+			if err := os.WriteFile(SettingsFile(settingsDir), []byte(body), 0o600); err != nil {
+				t.Fatalf("write settings: %v", err)
+			}
+			_, _, err := Load(context.Background())
+			if err == nil {
+				t.Fatalf("Load(%s): expected error, got nil", body)
+			}
+			for _, want := range []string{"drop-one", "worker", "unattended", "hidden"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Load error %q does not name %q", err.Error(), want)
+				}
+			}
+
+			var s Source
+			uerr := json.Unmarshal([]byte(srcJSON), &s)
+			if uerr == nil {
+				t.Fatalf("Unmarshal(%s): expected error, got nil", srcJSON)
+			}
+			for _, want := range []string{"drop-one", "worker", "unattended", "hidden"} {
+				if !strings.Contains(uerr.Error(), want) {
+					t.Errorf("Unmarshal error %q does not name %q", uerr.Error(), want)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadSourceMisspeltKey(t *testing.T) {
+	home := testkit.Env(t)
+	settingsDir := filepath.Join(home, ".config", "xs")
+	if err := os.MkdirAll(settingsDir, 0o700); err != nil {
+		t.Fatalf("mkdir settings: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		key  string
+	}{
+		{"unatended", "unatended"},
+		{"hiden", "hiden"},
+		{"workr", "workr"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srcJSON := `{"name":"src","kind":"session-format","path":"/example/dir","` + tc.key + `":true}`
+			body := `{"sources":[` + srcJSON + `]}`
+			if err := os.WriteFile(SettingsFile(settingsDir), []byte(body), 0o600); err != nil {
+				t.Fatalf("write settings: %v", err)
+			}
+			_, _, err := Load(context.Background())
+			if err == nil {
+				t.Fatalf("Load(%s): expected error for unknown key %q", body, tc.key)
+			}
+			if !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("Load error %q does not name unknown key %q", err.Error(), tc.key)
+			}
+
+			var s Source
+			uerr := json.Unmarshal([]byte(srcJSON), &s)
+			if uerr == nil {
+				t.Fatalf("Unmarshal(%s): expected error for unknown key %q", srcJSON, tc.key)
+			}
+			if !strings.Contains(uerr.Error(), tc.key) {
+				t.Errorf("Unmarshal error %q does not name unknown key %q", uerr.Error(), tc.key)
+			}
+		})
+	}
+}
+
+func TestMarshalSourceJSON(t *testing.T) {
+	home := testkit.Env(t)
+	settingsDir := filepath.Join(home, ".config", "xs")
+	if err := os.MkdirAll(settingsDir, 0o700); err != nil {
+		t.Fatalf("mkdir settings: %v", err)
+	}
+
+	checkSourceObj := func(t *testing.T, label string, data []byte, wantUnattended, wantHidden bool) {
+		t.Helper()
+		var obj map[string]any
+		if err := json.Unmarshal(data, &obj); err != nil {
+			t.Fatalf("%s: unmarshal: %v\n%s", label, err, data)
+		}
+		if _, hasWorker := obj["worker"]; hasWorker {
+			t.Errorf("%s: marshaled source unexpectedly contains \"worker\": %s", label, data)
+		}
+		gotU, okU := obj["unattended"].(bool)
+		if !okU || gotU != wantUnattended {
+			t.Errorf("%s: unattended = %#v, want %v in %s", label, obj["unattended"], wantUnattended, data)
+		}
+		gotH, okH := obj["hidden"].(bool)
+		if !okH || gotH != wantHidden {
+			t.Errorf("%s: hidden = %#v, want %v in %s", label, obj["hidden"], wantHidden, data)
+		}
+	}
+
+	// Direct Source marshal.
+	for _, tc := range []struct {
+		name           string
+		src            Source
+		wantUnattended bool
+		wantHidden     bool
+	}{
+		{"both_false", Source{Name: "a", Kind: "session-format", Path: "/x", Worker: false, Hidden: false}, false, false},
+		{"unattended_only", Source{Name: "b", Kind: "claude", Path: "/x", Worker: true, Hidden: false}, true, false},
+		{"hidden_only", Source{Name: "c", Kind: "claude", Path: "/x", Worker: false, Hidden: true}, false, true},
+		{"both_true", Source{Name: "d", Kind: "worker", Path: "/x", Worker: true, Hidden: true}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(tc.src)
+			if err != nil {
+				t.Fatalf("json.Marshal: %v", err)
+			}
+			checkSourceObj(t, tc.name, data, tc.wantUnattended, tc.wantHidden)
+
+			var roundTrip Source
+			if err := json.Unmarshal(data, &roundTrip); err != nil {
+				t.Fatalf("json.Unmarshal round-trip: %v", err)
+			}
+			if roundTrip != tc.src {
+				t.Errorf("round-trip = %+v, want %+v", roundTrip, tc.src)
+			}
+		})
+	}
+
+	// Defaults() marshal writes unattended and hidden, never worker.
+	defCfg, _, err := Defaults()
+	if err != nil {
+		t.Fatalf("Defaults(): %v", err)
+	}
+	defBytes, err := json.Marshal(defCfg)
+	if err != nil {
+		t.Fatalf("Marshal(Defaults): %v", err)
+	}
+	var defObj struct {
+		Sources []json.RawMessage `json:"sources"`
+	}
+	if err := json.Unmarshal(defBytes, &defObj); err != nil {
+		t.Fatalf("unmarshal defaults json: %v", err)
+	}
+	if len(defObj.Sources) == 0 {
+		t.Fatal("expected default sources")
+	}
+	for _, rawSrc := range defObj.Sources {
+		checkSourceObj(t, "defaults", rawSrc, false, false)
+	}
+
+	// Config loaded from legacy "worker": true marshals with unattended:true, hidden:true and no "worker".
+	legacy := `{"sources":[{"name":"jobs","kind":"worker","path":"/example/drop","worker":true}]}`
+	if err := os.WriteFile(SettingsFile(settingsDir), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy settings: %v", err)
+	}
+	cfg, _, err := Load(context.Background())
+	if err != nil {
+		t.Fatalf("Load(legacy): %v", err)
+	}
+	cfgBytes, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("Marshal(cfg): %v", err)
+	}
+	var cfgObj struct {
+		Sources []json.RawMessage `json:"sources"`
+	}
+	if err := json.Unmarshal(cfgBytes, &cfgObj); err != nil {
+		t.Fatalf("unmarshal cfg json: %v", err)
+	}
+	if len(cfgObj.Sources) != 1 {
+		t.Fatalf("len(sources) = %d, want 1", len(cfgObj.Sources))
+	}
+	checkSourceObj(t, "legacy_loaded", cfgObj.Sources[0], true, true)
+}

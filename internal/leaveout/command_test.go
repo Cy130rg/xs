@@ -18,6 +18,7 @@ import (
 	"xs/internal/index"
 	"xs/internal/lock"
 	"xs/internal/raw"
+	"xs/internal/source"
 	"xs/internal/source/fake"
 	"xs/internal/testkit"
 )
@@ -99,7 +100,7 @@ func TestExclude(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dataDir, index.FileName)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("index created on empty data folder: err=%v", err)
 		}
-		if left, err := Judge(ctx, dataDir, []string{dir}, false, Markers(nil)); !left || err != nil {
+		if left, err := Judge(ctx, dataDir, []string{dir}, source.Placed, Markers(nil)); !left || err != nil {
 			t.Errorf("Judge() = (%v, %v), want (true, nil)", left, err)
 		}
 		if !strings.Contains(out.String(), fmt.Sprintf("Left out %q", dir)) {
@@ -157,7 +158,7 @@ func TestExclude(t *testing.T) {
 		if got, err := List(ctx, dataDir); err != nil || !reflect.DeepEqual(got, []string{dir}) {
 			t.Fatalf("List() = (%v, %v), want [%s]", got, err, dir)
 		}
-		if left, err := Judge(ctx, dataDir, []string{dir}, false, Markers(nil)); !left || err != nil {
+		if left, err := Judge(ctx, dataDir, []string{dir}, source.Placed, Markers(nil)); !left || err != nil {
 			t.Errorf("Judge() = (%v, %v), want (true, nil)", left, err)
 		}
 		if !strings.Contains(out.String(), "Could not place .xs-leave-out") || !strings.Contains(out.String(), "disk full") {
@@ -310,7 +311,7 @@ func TestExcludeAndReadmitLink(t *testing.T) {
 				t.Fatalf("remove marker: %v", err)
 			}
 			for _, p := range []string{realDir, linkDir} {
-				if left, err := Judge(ctx, dataDir, []string{p}, false, Markers(nil)); !left || err != nil {
+				if left, err := Judge(ctx, dataDir, []string{p}, source.Placed, Markers(nil)); !left || err != nil {
 					t.Errorf("after marker delete Judge(%s) = (%v, %v), want (true, nil)", p, left, err)
 				}
 			}
@@ -326,7 +327,7 @@ func TestExcludeAndReadmitLink(t *testing.T) {
 				t.Errorf("List() = (%v, %v), want empty", list, err)
 			}
 			for _, p := range []string{realDir, linkDir} {
-				if left, err := Judge(ctx, dataDir, []string{p}, false, Markers(nil)); left || err != nil {
+				if left, err := Judge(ctx, dataDir, []string{p}, source.Placed, Markers(nil)); left || err != nil {
 					t.Errorf("after Readmit Judge(%s) = (%v, %v), want (false, nil)", p, left, err)
 				}
 			}
@@ -382,10 +383,10 @@ func TestReadmitWorktree(t *testing.T) {
 	if list, err := List(ctx, dataDir); err != nil || !slices.Equal(list, []string{wtDir}) {
 		t.Errorf("List() = (%v, %v), want [%s]", list, err, wtDir)
 	}
-	if left, err := Judge(ctx, dataDir, []string{mainRepo}, false, Markers(nil)); left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{mainRepo}, source.Placed, Markers(nil)); left || err != nil {
 		t.Errorf("Judge(mainRepo) = (%v, %v), want (false, nil)", left, err)
 	}
-	if left, err := Judge(ctx, dataDir, []string{wtDir}, false, Markers(nil)); !left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{wtDir}, source.Placed, Markers(nil)); !left || err != nil {
 		t.Errorf("Judge(wtDir) = (%v, %v), want (true, nil)", left, err)
 	}
 }
@@ -454,7 +455,7 @@ func TestReadmitCases(t *testing.T) {
 			t.Errorf("List() = (%v, %v), want [%s]", list, err, child)
 		}
 		msg := out.String()
-		for _, want := range []string{"next xs collect", "stay erased", "xs leave-out --list"} {
+		for _, want := range []string{"run xs collect", "stay erased", "xs leave-out --list"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("output = %q, want %q", msg, want)
 			}
@@ -603,7 +604,7 @@ func TestStopAtEveryStep(t *testing.T) {
 				t.Fatalf("exclude stop at %d: err = %v, want %v", stopAt, err, stopErr)
 			}
 			for _, p := range []string{linkDir, realDir} {
-				if left, jerr := Judge(ctx, dataDir, []string{p}, false, Markers(nil)); !left || jerr != nil {
+				if left, jerr := Judge(ctx, dataDir, []string{p}, source.Placed, Markers(nil)); !left || jerr != nil {
 					t.Errorf("after exclude stop %d Judge(%s) = (%v, %v), want (true, nil)", stopAt, p, left, jerr)
 				}
 			}
@@ -666,7 +667,7 @@ func TestStopAtEveryStep(t *testing.T) {
 				t.Fatalf("readmit stop at %d: err = %v, want %v", stopAt, err, stopErr)
 			}
 			for _, p := range []string{linkDir, realDir} {
-				if left, jerr := Judge(ctx, dataDir, []string{p}, false, Markers(nil)); !left || jerr != nil {
+				if left, jerr := Judge(ctx, dataDir, []string{p}, source.Placed, Markers(nil)); !left || jerr != nil {
 					t.Errorf("after readmit stop %d Judge(%s) = (%v, %v), want (true, nil)", stopAt, p, left, jerr)
 				}
 			}
@@ -675,7 +676,7 @@ func TestStopAtEveryStep(t *testing.T) {
 				t.Fatalf("second Readmit after %d error = %v", stopAt, err)
 			}
 			for _, p := range []string{linkDir, realDir} {
-				if left, jerr := Judge(ctx, dataDir, []string{p}, false, Markers(nil)); left || jerr != nil {
+				if left, jerr := Judge(ctx, dataDir, []string{p}, source.Placed, Markers(nil)); left || jerr != nil {
 					t.Errorf("after second Readmit Judge(%s) = (%v, %v), want (false, nil)", p, left, jerr)
 				}
 			}
@@ -748,7 +749,7 @@ func TestExcludeAndReadmitWithExtraMarkers(t *testing.T) {
 				t.Errorf("%s still exists after Readmit: err=%v", m, err)
 			}
 		}
-		if left, err := Judge(ctx, dataDir, []string{dir}, false, markers); left || err != nil {
+		if left, err := Judge(ctx, dataDir, []string{dir}, source.Placed, markers); left || err != nil {
 			t.Errorf("Judge after Readmit = (%v, %v), want (false, nil)", left, err)
 		}
 	})

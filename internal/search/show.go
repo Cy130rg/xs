@@ -28,24 +28,16 @@ type showCand struct {
 }
 
 // Show loads a session by full ID or unique prefix across sessions matching f.
-// Without f.Workers, worker sessions are included too and Untrusted is true
-// when the matched session is a worker's. Left-out sessions are removed first.
+// Without f.Source or f.Workers, sessions of every source (hidden or not) are
+// included and Untrusted is true when the matched session is unattended.
+// Left-out sessions are removed first.
 func Show(ctx context.Context, db *index.DB, dataDir, idPrefix string, f Filter, markers []string) (ShowResult, error) {
 	if idPrefix == "" || db == nil || db.SQL() == nil || dataDir == "" {
 		return ShowResult{}, fmt.Errorf("search show: empty id prefix, nil database, or empty data directory")
 	}
-	where, args, err := sessionWhere(ctx, db, f)
+	where, args, err := showWhere(ctx, db, f)
 	if err != nil {
 		return ShowResult{}, err
-	}
-	if !f.Workers {
-		fw := f
-		fw.Workers = true
-		w1, a1, err := sessionWhere(ctx, db, fw)
-		if err != nil {
-			return ShowResult{}, err
-		}
-		where, args = "(("+where+") OR ("+w1+"))", append(args, a1...)
 	}
 	j, err := newJudge(ctx, db, dataDir, markers)
 	if err != nil {
@@ -173,7 +165,7 @@ func showLoadTurns(ctx context.Context, db *index.DB, sid string) ([]core.Turn, 
 		if t.Time, err = index.ParseTime(timeStr); err != nil {
 			return nil, fmt.Errorf("search show turn time: %w", err)
 		}
-		t.Role, t.IsError = core.Role(role), isErr != 0
+		t.Role, t.IsError = core.ParseRole(role), isErr != 0
 		turns = append(turns, t)
 	}
 	if err := rows.Err(); err != nil {

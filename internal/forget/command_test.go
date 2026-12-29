@@ -124,6 +124,7 @@ func TestCommandAndNilLocks(t *testing.T) {
 	}
 
 	// Nil lock refused everywhere that mutates state.
+	markers := []string{".xs-leave-out"}
 	var out bytes.Buffer
 	if err := Session(ctx, nil, dataDir, db, parentID); err == nil {
 		t.Error("Session accepted nil lock")
@@ -131,8 +132,11 @@ func TestCommandAndNilLocks(t *testing.T) {
 	if _, err := Folder(ctx, nil, dataDir, db, dir); err == nil {
 		t.Error("Folder accepted nil lock")
 	}
-	if err := Command(ctx, nil, dataDir, db, parentID.String(), "", false, nil, &out); err == nil {
+	if err := Command(ctx, nil, dataDir, db, parentID.String(), "", false, markers, nil, &out); err == nil {
 		t.Error("Command accepted nil lock")
+	}
+	if err := Command(ctx, held, dataDir, db, parentID.String(), "", false, nil, nil, &out); err == nil {
+		t.Error("Command accepted empty markers for id forget")
 	}
 	if err := raw.Remove(ctx, nil, dataDir, parentID); err == nil {
 		t.Error("raw.Remove accepted nil lock")
@@ -154,7 +158,7 @@ func TestCommandAndNilLocks(t *testing.T) {
 	} {
 		t.Run("id_"+tc.name, func(t *testing.T) {
 			out.Reset()
-			err := Command(ctx, held, dataDir, db, tc.id, "", false, nil, &out)
+			err := Command(ctx, held, dataDir, db, tc.id, "", false, markers, nil, &out)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Command(%q) err = %v, want substring %q", tc.id, err, tc.want)
 			}
@@ -167,7 +171,7 @@ func TestCommandAndNilLocks(t *testing.T) {
 	// Control characters are quoted with %q.
 	out.Reset()
 	badCtrl := "claude:bad\x1b"
-	if err := Command(ctx, held, dataDir, db, badCtrl, "", false, nil, &out); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", badCtrl)) {
+	if err := Command(ctx, held, dataDir, db, badCtrl, "", false, markers, nil, &out); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", badCtrl)) {
 		t.Errorf("control char id not quoted: err=%v", err)
 	}
 
@@ -181,7 +185,7 @@ func TestCommandAndNilLocks(t *testing.T) {
 	} {
 		t.Run("decline_"+tc.name, func(t *testing.T) {
 			out.Reset()
-			if err := Command(ctx, held, dataDir, db, "", dir, false, strings.NewReader(tc.input), &out); err != nil {
+			if err := Command(ctx, held, dataDir, db, "", dir, false, markers, strings.NewReader(tc.input), &out); err != nil {
 				t.Fatalf("Command(decline %s): %v", tc.name, err)
 			}
 			if !strings.Contains(out.String(), "Nothing was erased.") {
@@ -195,7 +199,7 @@ func TestCommandAndNilLocks(t *testing.T) {
 
 	// Nobody there to answer: an error, and nothing is erased.
 	for name, in := range map[string]io.Reader{"nil": nil, "ends_at_once": strings.NewReader("")} {
-		if err := Command(ctx, held, dataDir, db, "", dir, false, in, &out); err == nil || !strings.Contains(err.Error(), "nothing was erased; a person has to run this in a terminal") {
+		if err := Command(ctx, held, dataDir, db, "", dir, false, markers, in, &out); err == nil || !strings.Contains(err.Error(), "nothing was erased; a person has to run this in a terminal") {
 			t.Errorf("Command(%s) error = %v, want nothing was erased", name, err)
 		}
 		if ids, _ := InFolder(ctx, db, dir); len(ids) != 1 {
@@ -205,7 +209,7 @@ func TestCommandAndNilLocks(t *testing.T) {
 
 	// Accepting with "yes\n" erases and reports untouched copies.
 	out.Reset()
-	if err := Command(ctx, held, dataDir, db, "", dir, false, strings.NewReader("yes\n"), &out); err != nil {
+	if err := Command(ctx, held, dataDir, db, "", dir, false, markers, strings.NewReader("yes\n"), &out); err != nil {
 		t.Fatalf("Command(yes): %v", err)
 	}
 	wantNotTouched := "Not touched: the AI tools' own copies (Claude Code: ~/.claude/projects, agy: ~/.gemini/antigravity-cli, Grok: ~/.grok/sessions), a workers' drop folder, and backups of xs's data folder.\n"
@@ -217,7 +221,7 @@ func TestCommandAndNilLocks(t *testing.T) {
 
 	// Empty folder returns error and prints message.
 	out.Reset()
-	if err := Command(ctx, held, dataDir, db, "", dir, false, nil, &out); err == nil {
+	if err := Command(ctx, held, dataDir, db, "", dir, false, markers, nil, &out); err == nil {
 		t.Error("Command(empty folder) succeeded, want error")
 	}
 	if !strings.Contains(out.String(), "No sessions found") {
@@ -233,7 +237,7 @@ func TestCommandAndNilLocks(t *testing.T) {
 		t.Fatalf("WriteSession(s2): %v", err)
 	}
 	out.Reset()
-	if err := Command(ctx, held, dataDir, db, "", dir, true, nil, &out); err != nil {
+	if err := Command(ctx, held, dataDir, db, "", dir, true, markers, nil, &out); err != nil {
 		t.Fatalf("Command(--yes): %v", err)
 	}
 	if strings.Contains(out.String(), "Type \"yes\"") || !strings.Contains(out.String(), "Erased 1 session.") {
@@ -275,6 +279,7 @@ func TestCommandWithoutSource(t *testing.T) {
 		}
 	}
 
+	markers := []string{".xs-leave-out"}
 	// Whole ID matching two sources, none, or only a prefix erase nothing and report exact message.
 	for _, tc := range []struct {
 		name    string
@@ -287,7 +292,7 @@ func TestCommandWithoutSource(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			err := Command(ctx, held, dataDir, db, tc.id, "", false, nil, &out)
+			err := Command(ctx, held, dataDir, db, tc.id, "", false, markers, nil, &out)
 			if err == nil || err.Error() != tc.wantErr {
 				t.Fatalf("Command(%q) err = %q, want %q", tc.id, err, tc.wantErr)
 			}
@@ -309,7 +314,7 @@ func TestCommandWithoutSource(t *testing.T) {
 	t.Run("control_char", func(t *testing.T) {
 		var out bytes.Buffer
 		badID := "bad\x1b"
-		err := Command(ctx, held, dataDir, db, badID, "", false, nil, &out)
+		err := Command(ctx, held, dataDir, db, badID, "", false, markers, nil, &out)
 		if err == nil {
 			t.Fatalf("Command(%q) succeeded, want error", badID)
 		}
@@ -320,7 +325,7 @@ func TestCommandWithoutSource(t *testing.T) {
 
 	// Whole ID fitting one session erases it and leaves others untouched.
 	var out bytes.Buffer
-	if err := Command(ctx, held, dataDir, db, "unique-1", "", false, nil, &out); err != nil {
+	if err := Command(ctx, held, dataDir, db, "unique-1", "", false, markers, nil, &out); err != nil {
 		t.Fatalf("Command(unique-1): %v", err)
 	}
 	if !strings.Contains(out.String(), "Erased 1 session.") {
@@ -342,7 +347,7 @@ func TestCommandWithoutSource(t *testing.T) {
 
 	// Full ID with colon still erases only the named source.
 	out.Reset()
-	if err := Command(ctx, held, dataDir, db, sharedClaude.String(), "", false, nil, &out); err != nil {
+	if err := Command(ctx, held, dataDir, db, sharedClaude.String(), "", false, markers, nil, &out); err != nil {
 		t.Fatalf("Command(%s): %v", sharedClaude, err)
 	}
 	if list, err := List(ctx, dataDir); err != nil || len(list) != 2 || list[0] != sharedClaude || list[1] != uniqueID {
@@ -440,7 +445,7 @@ func TestFolderStopAtEveryStep(t *testing.T) {
 					}
 
 					var out bytes.Buffer
-					retryErr := Command(ctx, held, dataDir, db, "", dir, true, nil, &out)
+					retryErr := Command(ctx, held, dataDir, db, "", dir, true, []string{".xs-leave-out"}, nil, &out)
 					wantNone := (count == 1 && stopAt != "list") || (count == 2 && (stopAt == "leftovers" || stopAt == "index-extra"))
 					if wantNone {
 						if retryErr == nil || !strings.Contains(retryErr.Error(), "no sessions found") {
@@ -471,6 +476,90 @@ func TestFolderStopAtEveryStep(t *testing.T) {
 						t.Errorf("bystander raw file missing: %v", err)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestCommandReportsKeptByParent(t *testing.T) {
+	ctx := context.Background()
+	ts := time.Date(2026, 6, 7, 10, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name     string
+		children []string
+		wantLine string
+	}{
+		{"zero", nil, ""},
+		{"one", []string{"runs:a"}, "1 session names it as its parent and stays: runs:a.\n"},
+		{"two", []string{"runs:a", "runs:b"}, "2 sessions name it as their parent and stay: runs:a, runs:b.\n"},
+		{"five", []string{"runs:a", "runs:b", "runs:c", "runs:d", "runs:e"}, "5 sessions name it as their parent and stay: runs:a, runs:b, runs:c, runs:d, runs:e.\n"},
+		{"seven", []string{"runs:a", "runs:b", "runs:c", "runs:d", "runs:e", "runs:f", "runs:g"}, "7 sessions name it as their parent and stay: runs:a, runs:b, runs:c, runs:d, runs:e and 2 more.\n"},
+		{"ctrl_char_cleaned", []string{"runs:bad\x1b[31m!"}, "1 session names it as its parent and stays: runs:bad!.\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir, held, db := openFixture(t)
+			base := t.TempDir()
+			openDir := filepath.Join(base, "open")
+			markedDir := filepath.Join(base, "marked")
+			customDir := filepath.Join(base, "custom")
+			for _, d := range []string{openDir, markedDir, customDir} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(markedDir, ".xs-leave-out"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(customDir, ".priv"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			parentID := core.SessionID{Source: "claude", Native: "p1"}
+			copyRaw(t, held, dataDir, parentID.Source, parentID.Native, ts, map[string][]byte{"p/p1.jsonl": []byte(`{"text":"p"}` + "\n")})
+			if err := db.WriteSession(ctx, held, core.Session{
+				ID: parentID, Engine: "claude", Cwd: openDir, Cwds: []string{openDir}, Kind: core.KindConversation,
+				Turns: []core.Turn{{Seq: 1, Time: ts, Role: core.RoleUser, Text: "p"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, rawID := range tc.children {
+				id, err := core.ParseSessionID(rawID)
+				if err != nil {
+					t.Fatalf("ParseSessionID(%q): %v", rawID, err)
+				}
+				if err := db.WriteSession(ctx, held, core.Session{
+					ID: id, Engine: "e", Parent: parentID.String(), Cwd: openDir, Cwds: []string{openDir}, Kind: core.KindJob,
+					Turns: []core.Turn{{Seq: 1, Time: ts, Role: core.RoleUser, Text: "c"}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Left-out children (default marker, custom marker) must not be named or counted.
+			for _, lo := range []struct {
+				id  core.SessionID
+				cwd string
+			}{
+				{core.SessionID{Source: "runs", Native: "zz-marked"}, markedDir},
+				{core.SessionID{Source: "runs", Native: "zz-custom"}, customDir},
+			} {
+				if err := db.WriteSession(ctx, held, core.Session{
+					ID: lo.id, Engine: "e", Parent: parentID.String(), Cwd: lo.cwd, Cwds: []string{lo.cwd}, Kind: core.KindJob,
+					Turns: []core.Turn{{Seq: 1, Time: ts, Role: core.RoleUser, Text: "lo"}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			if err := Command(ctx, held, dataDir, db, parentID.String(), "", false, []string{".xs-leave-out", ".priv"}, nil, &out); err != nil {
+				t.Fatalf("Command: %v", err)
+			}
+			wantBase := "Erased 1 session.\nNot touched: the AI tools' own copies (Claude Code: ~/.claude/projects, agy: ~/.gemini/antigravity-cli, Grok: ~/.grok/sessions), a workers' drop folder, and backups of xs's data folder.\n"
+			if got := out.String(); got != wantBase+tc.wantLine {
+				t.Errorf("stdout =\n%q\nwant:\n%q", got, wantBase+tc.wantLine)
+			}
+			if strings.Contains(out.String(), "\x1b") || strings.Contains(out.String(), "zz-marked") || strings.Contains(out.String(), "zz-custom") {
+				t.Errorf("stdout leaked control char or left-out id: %q", out.String())
 			}
 		})
 	}

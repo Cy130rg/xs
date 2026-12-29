@@ -16,6 +16,7 @@ import (
 	"xs/internal/index"
 	"xs/internal/leaveout"
 	"xs/internal/lock"
+	"xs/internal/source"
 	"xs/internal/testkit"
 )
 
@@ -26,6 +27,26 @@ func loadNY(t *testing.T) *time.Location {
 		t.Fatalf("load America/New_York: %v", err)
 	}
 	return loc
+}
+
+func testSources(names ...string) []config.Source {
+	out := make([]config.Source, len(names))
+	for i, n := range names {
+		out[i] = config.Source{Name: n}
+	}
+	return out
+}
+
+func testSearchSources() []config.Source {
+	return []config.Source{
+		{Name: "claude"},
+		{Name: "codex"},
+		{Name: "worker", Worker: true, Hidden: true},
+	}
+}
+
+func withSrc(f Filter) Filter {
+	return f.WithSources(testSearchSources())
 }
 
 func TestParseWhen(t *testing.T) {
@@ -115,7 +136,7 @@ func TestFilterValidate(t *testing.T) {
 		{name: "valid_role_assistant", filter: Filter{Role: core.RoleAssistant}},
 		{name: "valid_role_tool_call", filter: Filter{Role: core.RoleToolCall}},
 		{name: "valid_role_tool_result", filter: Filter{Role: core.RoleToolResult}},
-		{name: "valid_role_harness", filter: Filter{Role: core.RoleHarness}},
+		{name: "valid_role_system", filter: Filter{Role: core.RoleSystem}},
 		{name: "valid_tool_and_session", filter: Filter{Tool: "Bash", Session: "claude:abc"}},
 		{name: "room_and_all", filter: Filter{Room: "pmo", AllRooms: true}, wantErr: true},
 		{name: "since_equal_until", filter: Filter{Since: t1, Until: t1}, wantErr: true},
@@ -126,6 +147,7 @@ func TestFilterValidate(t *testing.T) {
 		{name: "invalid_kind_case", filter: Filter{Kind: "Conversation"}, wantErr: true},
 		{name: "invalid_role_bogus", filter: Filter{Role: "bogus"}, wantErr: true},
 		{name: "invalid_role_case", filter: Filter{Role: "User"}, wantErr: true},
+		{name: "invalid_role_legacy_harness", filter: Filter{Role: core.RoleLegacyHarness}, wantErr: true},
 	}
 
 	for _, tc := range cases {
@@ -145,10 +167,13 @@ func TestFilterValidate(t *testing.T) {
 				}
 			}
 			if tc.filter.Role != "" && !tc.filter.Role.Valid() {
-				for _, r := range []core.Role{core.RoleUser, core.RoleAssistant, core.RoleToolCall, core.RoleToolResult, core.RoleHarness} {
+				for _, r := range []core.Role{core.RoleUser, core.RoleAssistant, core.RoleToolCall, core.RoleToolResult, core.RoleSystem} {
 					if !strings.Contains(err.Error(), string(r)) {
 						t.Errorf("invalid role error %q missing %q", err.Error(), r)
 					}
+				}
+				if tc.filter.Role != core.RoleLegacyHarness && strings.Contains(err.Error(), "harness") {
+					t.Errorf("invalid role error %q unexpectedly mentions harness", err.Error())
 				}
 			}
 		})
@@ -197,8 +222,12 @@ func TestWithRoom(t *testing.T) {
 	}
 	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	mk := func(id, room, cwd string, worker bool) core.Session {
+		src := "claude"
+		if worker {
+			src = "worker"
+		}
 		return core.Session{
-			ID:      core.SessionID{Source: "claude", Native: id},
+			ID:      core.SessionID{Source: src, Native: id},
 			Engine:  "claude",
 			Room:    room,
 			Cwd:     cwd,
@@ -230,63 +259,63 @@ func TestWithRoom(t *testing.T) {
 		t.Fatal("expected error for empty markers with Room")
 	}
 	// AllRooms unchanged
-	got, err := (Filter{AllRooms: true}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
+	got, err := withSrc(Filter{AllRooms: true}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
 	if err != nil || !got.AllRooms || got.Room != "" {
 		t.Fatalf("AllRooms: got %+v, err %v", got, err)
 	}
 	// Empty room + Workers => AllRooms
-	got, err = (Filter{Workers: true}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
+	got, err = withSrc(Filter{Workers: true}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
 	if err != nil || !got.AllRooms || got.Room != "" {
 		t.Fatalf("Workers empty room: got %+v, err %v", got, err)
 	}
 	// Empty room without Workers => rooms.Resolve
-	got, err = (Filter{}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
+	got, err = withSrc(Filter{}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
 	if err != nil || got.Room != repoDir || got.AllRooms || got.RoomBelow {
 		t.Fatalf("empty room resolve: got %+v, err %v, want %s", got, err, repoDir)
 	}
 	// Unique last-part match
-	got, err = (Filter{Room: "atlas"}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
+	got, err = withSrc(Filter{Room: "atlas"}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
 	if err != nil || got.Room != atlasDir || got.RoomBelow {
 		t.Fatalf("atlas match: got %+v, err %v, want %s", got, err, atlasDir)
 	}
 	// Ambiguous match
-	_, err = (Filter{Room: "pmo"}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
+	_, err = withSrc(Filter{Room: "pmo"}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
 	wantAmbig := `"pmo" is not the name of one folder; did you mean "` + officePMO + `", "` + oldPMO + `"`
 	if err == nil || err.Error() != wantAmbig {
 		t.Fatalf("pmo err = %v, want %q", err, wantAmbig)
 	}
 	// Worker room found only with Workers
-	got, err = (Filter{Room: "acme/widget", Workers: true}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
+	got, err = withSrc(Filter{Room: "acme/widget", Workers: true}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
 	if err != nil || got.Room != "acme/widget" || got.RoomBelow {
 		t.Fatalf("worker room with -W: got %+v, err %v", got, err)
 	}
-	_, err = (Filter{Room: "acme/widget"}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
+	_, err = withSrc(Filter{Room: "acme/widget"}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
 	if err == nil || err.Error() != `no folder called "acme/widget"` {
 		t.Fatalf("worker room without -W: err = %v", err)
 	}
 	// Path cases: known path as-is, unknown path resolved, relative path
-	got, err = (Filter{Room: officePMO}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
+	got, err = withSrc(Filter{Room: officePMO}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
 	if err != nil || got.Room != officePMO || !got.RoomBelow {
 		t.Fatalf("known abs path: got %+v, err %v", got, err)
 	}
-	got, err = (Filter{Room: otherDir}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
+	got, err = withSrc(Filter{Room: otherDir}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
 	if err != nil || got.Room != otherDir || !got.RoomBelow {
 		t.Fatalf("unknown abs path: got %+v, err %v", got, err)
 	}
-	got, err = (Filter{Room: "."}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
+	got, err = withSrc(Filter{Room: "."}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
 	if err != nil || got.Room != repoDir || !got.RoomBelow {
 		t.Fatalf("dot path: got %+v, err %v, want %s", got, err, repoDir)
 	}
-	got, err = (Filter{Room: ".."}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
+	got, err = withSrc(Filter{Room: ".."}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
 	if err != nil || got.Room != repoDir || !got.RoomBelow {
 		t.Fatalf("dotdot path: got %+v, err %v, want %s", got, err, repoDir)
 	}
-	got, err = (Filter{Room: "../sub"}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
+	got, err = withSrc(Filter{Room: "../sub"}).WithRoom(ctx, db, dataDir, subDir, nil, leaveout.Markers(nil))
 	if err != nil || got.Room != repoDir || !got.RoomBelow {
 		t.Fatalf("relative path: got %+v, err %v, want %s", got, err, repoDir)
 	}
 	// A slash at the end (what Tab types) makes a name a path; without it "atlas" is a name.
-	got, err = (Filter{Room: "atlas/"}).WithRoom(ctx, db, dataDir, filepath.Dir(atlasDir), nil, leaveout.Markers(nil))
+	got, err = withSrc(Filter{Room: "atlas/"}).WithRoom(ctx, db, dataDir, filepath.Dir(atlasDir), nil, leaveout.Markers(nil))
 	if err != nil || got.Room != atlasDir || !got.RoomBelow {
 		t.Fatalf("name with slash: got %+v, err %v, want %s", got, err, atlasDir)
 	}
@@ -299,9 +328,23 @@ func TestWithRoom(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ruleRoom, "ROOM.md"), []byte("ok"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err = (Filter{}).WithRoom(ctx, db, dataDir, ruleRoom, []config.RoomRule{{Root: markerRoot, Marker: "ROOM.md"}}, leaveout.Markers(nil))
+	got, err = withSrc(Filter{}).WithRoom(ctx, db, dataDir, ruleRoom, []config.RoomRule{{Root: markerRoot, Marker: "ROOM.md"}}, leaveout.Markers(nil))
 	if err != nil || got.Room != ruleRoom {
 		t.Fatalf("room rule resolve: got %+v, err %v, want %s", got, err, ruleRoom)
+	}
+	// Plain folder without .git or matching rule covers all folders.
+	plainDir := filepath.Join(tmp, "plain")
+	if err := os.MkdirAll(plainDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err = withSrc(Filter{}).WithRoom(ctx, db, dataDir, plainDir, []config.RoomRule{{Root: markerRoot, Marker: "ROOM.md"}}, leaveout.Markers(nil))
+	if err != nil || !got.AllRooms || got.Room != "" {
+		t.Fatalf("plain folder without --folder: got %+v, err %v, want AllRooms=true Room=\"\"", got, err)
+	}
+	// Explicit --folder . in a plain folder stays scoped to that folder and below.
+	got, err = withSrc(Filter{Room: "."}).WithRoom(ctx, db, dataDir, plainDir, []config.RoomRule{{Root: markerRoot, Marker: "ROOM.md"}}, leaveout.Markers(nil))
+	if err != nil || got.AllRooms || got.Room != plainDir || !got.RoomBelow {
+		t.Fatalf("plain folder with --folder .: got %+v, err %v, want Room=%q RoomBelow=true AllRooms=false", got, err, plainDir)
 	}
 }
 
@@ -335,7 +378,7 @@ func TestWithRoomManySuggestionsAndQuoting(t *testing.T) {
 	}
 	db := openTestIndex(t, sessions)
 
-	_, err := (Filter{Room: "dup"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
+	_, err := withSrc(Filter{Room: "dup"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
 	if err == nil {
 		t.Fatal("expected ambiguous error for dup")
 	}
@@ -349,7 +392,7 @@ func TestWithRoomManySuggestionsAndQuoting(t *testing.T) {
 		t.Fatalf("dup err = %q, want %q", err.Error(), want)
 	}
 
-	_, err = (Filter{Room: "proj"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
+	_, err = withSrc(Filter{Room: "proj"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
 	if err == nil {
 		t.Fatal("expected ambiguous error for proj")
 	}
@@ -360,7 +403,7 @@ func TestWithRoomManySuggestionsAndQuoting(t *testing.T) {
 		t.Fatalf("expected quoted escape in suggestion error: %q", err.Error())
 	}
 
-	_, err = (Filter{Room: "missing\x1broom"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
+	_, err = withSrc(Filter{Room: "missing\x1broom"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
 	if err == nil {
 		t.Fatal("expected no room error for missing escaped room name")
 	}
@@ -423,7 +466,7 @@ func TestWithRoomLeftOutPrivacy(t *testing.T) {
 	})
 
 	// 1. Substring of left-out room: not in result or error.
-	_, err := (Filter{Room: "vau"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
+	_, err := withSrc(Filter{Room: "vau"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
 	if err == nil {
 		t.Fatal("expected error for vau")
 	}
@@ -435,7 +478,7 @@ func TestWithRoomLeftOutPrivacy(t *testing.T) {
 	}
 
 	// 2. Shared last part with left-out room: allowed room chosen silently.
-	got, err := (Filter{Room: "pmo"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
+	got, err := withSrc(Filter{Room: "pmo"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("pmo error = %v", err)
 	}
@@ -444,15 +487,15 @@ func TestWithRoomLeftOutPrivacy(t *testing.T) {
 	}
 
 	// 3. Only match is left-out (both full bare name and substring): identical to nonexistent.
-	_, errLeft := (Filter{Room: "secret/vault"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
-	_, errNone := (Filter{Room: "no-such-room"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
+	_, errLeft := withSrc(Filter{Room: "secret/vault"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
+	_, errNone := withSrc(Filter{Room: "no-such-room"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
 	wantLeft := strings.ReplaceAll(errNone.Error(), "no-such-room", "secret/vault")
 	if errLeft == nil || errLeft.Error() != wantLeft {
 		t.Fatalf("left-out full name err = %v, want %q", errLeft, wantLeft)
 	}
 
 	// 4. Error from judge counts as left out.
-	_, err = (Filter{Room: "broken"}).WithRoom(ctx, db, badDataDir, tmp, nil, leaveout.Markers(nil))
+	_, err = withSrc(Filter{Room: "broken"}).WithRoom(ctx, db, badDataDir, tmp, nil, leaveout.Markers(nil))
 	if err == nil || err.Error() != `no folder called "broken"` || strings.Contains(err.Error(), errOnlyRoom) {
 		t.Fatalf("errOnlyRoom err = %v", err)
 	}
@@ -460,15 +503,15 @@ func TestWithRoomLeftOutPrivacy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newJudge: %v", err)
 	}
-	errJudge.judgeFn = func(context.Context, string, []string, bool, []string) (bool, error) {
+	errJudge.judgeFn = func(context.Context, string, []string, source.Placement, []string) (bool, error) {
 		return false, errors.New("judge failed")
 	}
-	if ok, err := roomPasses(ctx, db, errOnlyRoom, false, errJudge); err != nil || ok {
+	if ok, err := roomPasses(ctx, db, errOnlyRoom, `source = ?`, []any{"claude"}, errJudge); err != nil || ok {
 		t.Fatalf("roomPasses with failing judge = (%v, %v), want (false, nil)", ok, err)
 	}
 
 	// 5. Room with one newer left-out and one older allowed session is still offered, newest checked first.
-	got, err = (Filter{Room: "mixed"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
+	got, err = withSrc(Filter{Room: "mixed"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
 	if err != nil || got.Room != mixedRoom {
 		t.Fatalf("mixed room: got %+v, err %v", got, err)
 	}
@@ -478,11 +521,11 @@ func TestWithRoomLeftOutPrivacy(t *testing.T) {
 	}
 	var checkedCwds []string
 	origJudgeFn := orderJudge.judgeFn
-	orderJudge.judgeFn = func(ctx context.Context, dir string, cwds []string, unplaced bool, markers []string) (bool, error) {
+	orderJudge.judgeFn = func(ctx context.Context, dir string, cwds []string, placement source.Placement, markers []string) (bool, error) {
 		checkedCwds = append(checkedCwds, strings.Join(cwds, ","))
-		return origJudgeFn(ctx, dir, cwds, unplaced, markers)
+		return origJudgeFn(ctx, dir, cwds, placement, markers)
 	}
-	if ok, err := roomPasses(ctx, db, mixedRoom, false, orderJudge); err != nil || !ok {
+	if ok, err := roomPasses(ctx, db, mixedRoom, `source = ?`, []any{"claude"}, orderJudge); err != nil || !ok {
 		t.Fatalf("roomPasses mixed = (%v, %v), want (true, nil)", ok, err)
 	}
 	wantOrder := []string{mixedNew, mixedOld}
@@ -496,11 +539,11 @@ func TestWithRoomLeftOutPrivacy(t *testing.T) {
 		t.Fatalf("newJudge: %v", err)
 	}
 	calls := 0
-	stopJudge.judgeFn = func(context.Context, string, []string, bool, []string) (bool, error) {
+	stopJudge.judgeFn = func(context.Context, string, []string, source.Placement, []string) (bool, error) {
 		calls++
 		return false, nil
 	}
-	if ok, err := roomPasses(ctx, db, mixedRoom, false, stopJudge); err != nil || !ok {
+	if ok, err := roomPasses(ctx, db, mixedRoom, `source = ?`, []any{"claude"}, stopJudge); err != nil || !ok {
 		t.Fatalf("roomPasses stopJudge = (%v, %v), want (true, nil)", ok, err)
 	}
 	if calls != 1 {
@@ -508,7 +551,7 @@ func TestWithRoomLeftOutPrivacy(t *testing.T) {
 	}
 
 	// 7. Path bypasses leave-out check.
-	got, err = (Filter{Room: secretRoom}).WithRoom(ctx, db, badDataDir, tmp, nil, leaveout.Markers(nil))
+	got, err = withSrc(Filter{Room: secretRoom}).WithRoom(ctx, db, badDataDir, tmp, nil, leaveout.Markers(nil))
 	if err != nil || got.Room != secretRoom {
 		t.Fatalf("path left-out: got %+v, err %v", got, err)
 	}
@@ -597,8 +640,8 @@ func TestWithRoomRelativeLeftOut(t *testing.T) {
 			withPriv, withDir := openWith(append(slices.Clone(bl.base), private...))
 			withoutPriv, _ := openWith(bl.base)
 			for _, q := range queries {
-				_, errWith := (Filter{Room: q}).WithRoom(ctx, withPriv, dataDir, base, nil, leaveout.Markers(nil))
-				_, errWithout := (Filter{Room: q}).WithRoom(ctx, withoutPriv, dataDir, base, nil, leaveout.Markers(nil))
+				_, errWith := withSrc(Filter{Room: q}).WithRoom(ctx, withPriv, dataDir, base, nil, leaveout.Markers(nil))
+				_, errWithout := withSrc(Filter{Room: q}).WithRoom(ctx, withoutPriv, dataDir, base, nil, leaveout.Markers(nil))
 				if errWith == nil || errWithout == nil {
 					t.Fatalf("query %q: got errs (%v, %v), want both non-nil", q, errWith, errWithout)
 				}
@@ -630,7 +673,7 @@ func TestWithRoomRelativeLeftOut(t *testing.T) {
 				{query: "alpha", want: alpha},
 				{query: "beta", want: beta},
 			} {
-				got, err := (Filter{Room: tc.query}).WithRoom(ctx, withPriv, dataDir, base, nil, leaveout.Markers(nil))
+				got, err := withSrc(Filter{Room: tc.query}).WithRoom(ctx, withPriv, dataDir, base, nil, leaveout.Markers(nil))
 				if err != nil {
 					t.Errorf("WithRoom(%q) after adding clean session: %v", tc.query, err)
 					continue
@@ -645,7 +688,7 @@ func TestWithRoomRelativeLeftOut(t *testing.T) {
 
 func querySessionIDs(t *testing.T, db *index.DB, f Filter) []string {
 	t.Helper()
-	where, args, err := sessionWhere(context.Background(), db, f)
+	where, args, err := sessionWhere(context.Background(), db, withSrc(f))
 	if err != nil {
 		t.Fatalf("sessionWhere(%+v) error = %v", f, err)
 	}
@@ -671,7 +714,7 @@ func querySessionIDs(t *testing.T, db *index.DB, f Filter) []string {
 
 func queryTurnKeys(t *testing.T, db *index.DB, f Filter) []string {
 	t.Helper()
-	where, args, err := turnWhere(context.Background(), db, f)
+	where, args, err := turnWhere(context.Background(), db, withSrc(f))
 	if err != nil {
 		t.Fatalf("turnWhere(%+v) error = %v", f, err)
 	}
@@ -758,10 +801,10 @@ func TestSessionAndTurnWhere(t *testing.T) {
 	})
 
 	// Neither Room nor AllRooms is an error.
-	if _, _, err := sessionWhere(context.Background(), db, Filter{}); err == nil {
+	if _, _, err := sessionWhere(context.Background(), db, withSrc(Filter{})); err == nil {
 		t.Fatal("sessionWhere accepted empty room filter")
 	}
-	if _, _, err := turnWhere(context.Background(), db, Filter{}); err == nil {
+	if _, _, err := turnWhere(context.Background(), db, withSrc(Filter{})); err == nil {
 		t.Fatal("turnWhere accepted empty room filter")
 	}
 
@@ -819,7 +862,7 @@ func TestSessionAndTurnWhereKindRoleToolSession(t *testing.T) {
 				{Seq: 2, Time: t0.Add(time.Second), Role: core.RoleAssistant, Text: "reply"},
 				{Seq: 3, Time: t0.Add(2 * time.Second), Role: core.RoleToolCall, Tool: "Bash", Text: "run ls"},
 				{Seq: 4, Time: t0.Add(3 * time.Second), Role: core.RoleToolResult, Tool: "Bash", Text: "files"},
-				{Seq: 5, Time: t0.Add(4 * time.Second), Role: core.RoleHarness, Text: "note"},
+				{Seq: 5, Time: t0.Add(4 * time.Second), Role: core.RoleSystem, Text: "note"},
 			},
 		},
 		{
@@ -877,17 +920,31 @@ func TestSessionAndTurnWhereKindRoleToolSession(t *testing.T) {
 				{Seq: 1, Time: t0, Role: core.RoleUser, Text: "plain"},
 			},
 		},
+		{
+			ID:      core.SessionID{Source: "claude", Native: "old-sys"},
+			Engine:  "claude",
+			Room:    "/r/a",
+			Kind:    core.KindConversation,
+			Started: t0,
+			Ended:   t0.Add(time.Minute),
+			Turns: []core.Turn{
+				{Seq: 1, Time: t0, Role: core.RoleSystem, Text: "old stored role"},
+			},
+		},
 	})
+	if _, err := db.SQL().Exec(`UPDATE turns SET role = 'harness' WHERE session_id = 'claude:old-sys' AND seq = 1`); err != nil {
+		t.Fatalf("set legacy role in db: %v", err)
+	}
 
 	// Role and Tool belong to turns; sessionWhere and Recent must reject them.
 	for _, f := range []Filter{
 		{AllRooms: true, Role: core.RoleUser},
 		{AllRooms: true, Tool: "Bash"},
 	} {
-		if _, _, err := sessionWhere(ctx, db, f); err == nil {
+		if _, _, err := sessionWhere(ctx, db, withSrc(f)); err == nil {
 			t.Errorf("sessionWhere(%+v) = nil error, want error", f)
 		}
-		if _, err := Recent(ctx, db, dataDir, f, 10, leaveout.Markers(nil)); err == nil {
+		if _, err := Recent(ctx, db, dataDir, withSrc(f), 10, leaveout.Markers(nil)); err == nil {
 			t.Errorf("Recent(%+v) = nil error, want error", f)
 		}
 	}
@@ -901,7 +958,7 @@ func TestSessionAndTurnWhereKindRoleToolSession(t *testing.T) {
 
 	// sessionWhere with Kind and Session.
 	assertEq("kind_conversation_sessions", querySessionIDs(t, db, Filter{AllRooms: true, Kind: core.KindConversation}),
-		[]string{"claude:conv-1", "claude:s%1", "claude:s_1", "claude:sx1"})
+		[]string{"claude:conv-1", "claude:old-sys", "claude:s%1", "claude:s_1", "claude:sx1"})
 	assertEq("kind_job_sessions", querySessionIDs(t, db, Filter{AllRooms: true, Kind: core.KindJob}),
 		[]string{"claude:job-1"})
 	assertEq("kind_subagent_sessions", querySessionIDs(t, db, Filter{AllRooms: true, Kind: core.KindSubagent}),
@@ -926,8 +983,8 @@ func TestSessionAndTurnWhereKindRoleToolSession(t *testing.T) {
 		[]string{"claude:conv-1:3", "claude:job-1:1"})
 	assertEq("role_tool_result_turns", queryTurnKeys(t, db, Filter{AllRooms: true, Role: core.RoleToolResult}),
 		[]string{"claude:conv-1:4"})
-	assertEq("role_harness_turns", queryTurnKeys(t, db, Filter{AllRooms: true, Role: core.RoleHarness}),
-		[]string{"claude:conv-1:5"})
+	assertEq("role_system_turns", queryTurnKeys(t, db, Filter{AllRooms: true, Role: core.RoleSystem}),
+		[]string{"claude:conv-1:5", "claude:old-sys:1"})
 	assertEq("tool_lower", queryTurnKeys(t, db, Filter{AllRooms: true, Tool: "bash"}),
 		[]string{"claude:conv-1:3", "claude:conv-1:4"})
 	assertEq("tool_upper", queryTurnKeys(t, db, Filter{AllRooms: true, Tool: "BASH"}),
@@ -981,12 +1038,12 @@ func TestWithRoomExtraMarkerPrivacy(t *testing.T) {
 	}})
 
 	// With .private in markers, partial name must not suggest cobalt.
-	_, err := (Filter{Room: "coba"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers([]string{".private"}))
+	_, err := withSrc(Filter{Room: "coba"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers([]string{".private"}))
 	if err == nil || err.Error() != `no folder called "coba"` {
 		t.Fatalf("WithRoom(coba, [.private]) err = %v, want plain no folder called", err)
 	}
 	// With default markers only, cobalt is still suggested.
-	_, err = (Filter{Room: "coba"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
+	_, err = withSrc(Filter{Room: "coba"}).WithRoom(ctx, db, dataDir, tmp, nil, leaveout.Markers(nil))
 	if err == nil || !strings.Contains(err.Error(), secretRoom) {
 		t.Fatalf("WithRoom(coba, default) err = %v, want suggestion containing %q", err, secretRoom)
 	}

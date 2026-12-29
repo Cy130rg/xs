@@ -91,7 +91,7 @@ func recentIDs(t *testing.T, dataDir string) []string {
 		t.Fatalf("OpenRead: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	res, err := search.Recent(context.Background(), db, dataDir, search.Filter{AllRooms: true}, 50, leaveout.Markers(nil))
+	res, err := search.Recent(context.Background(), db, dataDir, (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}, {Name: "src"}}), 50, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatalf("Recent: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestRunTwoSourcesPartialFailureGrowthAndPack(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	res, err := search.Find(ctx, db, dataDir, "uniquegrowthtoken", search.Filter{AllRooms: true}, 5, leaveout.Markers(nil))
+	res, err := search.Find(ctx, db, dataDir, "uniquegrowthtoken", (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "alpha"}, {Name: "beta"}}), 5, leaveout.Markers(nil))
 	if err != nil || len(res.Hits) != 1 {
 		t.Fatalf("Find(uniquegrowthtoken) hits=%d err=%v, want 1", len(res.Hits), err)
 	}
@@ -1014,8 +1014,11 @@ func TestRunClaudeMissingMainFile(t *testing.T) {
 	t.Run("3_gzip_main_and_subagent_only_never_copied", func(t *testing.T) {
 		root := t.TempDir()
 		openDir := filepath.Join(root, "open")
-		if err := os.MkdirAll(openDir, 0o700); err != nil {
-			t.Fatal(err)
+		otherDir := filepath.Join(root, "other")
+		for _, d := range []string{openDir, otherDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}
 		dataDir := filepath.Join(root, "data")
 		srcRoot := filepath.Join(root, "claude")
@@ -1027,11 +1030,17 @@ func TestRunClaudeMissingMainFile(t *testing.T) {
 		srcs := []source.Source{src}
 		cfg := config.Config{DataDir: dataDir, PackAfterDays: 7}
 		held := takeLock(t, dataDir)
+		if err := leaveout.Add(ctx, held, dataDir, otherDir); err != nil {
+			t.Fatal(err)
+		}
 
 		for i := 1; i <= 3; i++ {
 			rep, err := Run(ctx, held, cfg, srcs, convTime)
 			if err != nil || len(rep.Failed) != 0 {
 				t.Fatalf("Run #%d: err=%v failed=%v", i, err, rep.Failed)
+			}
+			if rep.MainGoneLeftOut != 1 {
+				t.Fatalf("Run #%d MainGoneLeftOut = %d, want 1", i, rep.MainGoneLeftOut)
 			}
 			if ids := recentIDs(t, dataDir); len(ids) != 0 {
 				t.Fatalf("Run #%d Recent = %v, want empty", i, ids)
@@ -1050,8 +1059,11 @@ func TestRunClaudeMissingMainFile(t *testing.T) {
 	t.Run("4_legacy_copied_subagent_only_hidden_after_one_collect", func(t *testing.T) {
 		root := t.TempDir()
 		openDir := filepath.Join(root, "open")
-		if err := os.MkdirAll(openDir, 0o700); err != nil {
-			t.Fatal(err)
+		otherDir := filepath.Join(root, "other")
+		for _, d := range []string{openDir, otherDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}
 		dataDir := filepath.Join(root, "data")
 		srcRoot := filepath.Join(root, "claude")
@@ -1092,10 +1104,17 @@ func TestRunClaudeMissingMainFile(t *testing.T) {
 		if ids := recentIDs(t, dataDir); len(ids) != 1 || ids[0] != "claude:s1.agent-a" {
 			t.Fatalf("before collect Recent = %v, want [claude:s1.agent-a]", ids)
 		}
+		if err := leaveout.Add(ctx, held, dataDir, otherDir); err != nil {
+			t.Fatal(err)
+		}
 
 		// One collect hides the legacy subagent-only copy.
-		if rep, err := Run(ctx, held, cfg, []source.Source{src}, convTime); err != nil || len(rep.Failed) != 0 {
+		rep, err := Run(ctx, held, cfg, []source.Source{src}, convTime)
+		if err != nil || len(rep.Failed) != 0 {
 			t.Fatalf("Run: err=%v failed=%v", err, rep.Failed)
+		}
+		if rep.MainGoneLeftOut != 1 {
+			t.Fatalf("MainGoneLeftOut = %d, want 1", rep.MainGoneLeftOut)
 		}
 		if ids := recentIDs(t, dataDir); len(ids) != 0 {
 			t.Fatalf("after one collect Recent = %v, want empty", ids)
@@ -1136,6 +1155,266 @@ func TestRunClaudeMissingMainFile(t *testing.T) {
 		}
 		if ids := recentIDs(t, dataDir); len(ids) != 1 || ids[0] != "claude:s1" {
 			t.Fatalf("after recovery Recent = %v, want [claude:s1]", ids)
+		}
+	})
+}
+
+func TestClaudeMainGoneHelpers(t *testing.T) {
+	testkit.Env(t)
+	fastPBKDF2(t)
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("lifecycle_no_double_count_and_undo", func(t *testing.T) {
+		root := t.TempDir()
+		dataDir := filepath.Join(root, "data")
+		srcRoot := filepath.Join(root, "claude")
+		helperDir := filepath.Join(root, "helper")
+		otherDir := filepath.Join(root, "other")
+		for _, d := range []string{helperDir, otherDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		subPath := filepath.Join(srcRoot, "-proj", "s1", "subagents", "agent-a.jsonl")
+		writeFileAt(t, subPath, claudeLine("user", helperDir, "helperonlytoken"), now)
+		src := &countingSource{Source: claude.New("claude", srcRoot, false)}
+		cfg := config.Config{DataDir: dataDir, PackAfterDays: 7}
+		held := takeLock(t, dataDir)
+
+		// 1. Nothing left out: found after one collect, MainGoneLeftOut == 0.
+		rep, err := Run(ctx, held, cfg, []source.Source{src}, now)
+		if err != nil || len(rep.Failed) != 0 || rep.MainGoneLeftOut != 0 {
+			t.Fatalf("Run 1: rep=%+v err=%v", rep, err)
+		}
+		if src.parses != 1 {
+			t.Fatalf("Run 1 parses = %d, want 1", src.parses)
+		}
+		if hits := findHits(t, dataDir, "helperonlytoken"); hits != 1 {
+			t.Fatalf("Run 1 hits = %d, want 1", hits)
+		}
+
+		// Repeat collect: not re-parsed (subagent turns satisfy hasTurns).
+		rep, err = Run(ctx, held, cfg, []source.Source{src}, now)
+		if err != nil || len(rep.Failed) != 0 || rep.MainGoneLeftOut != 0 {
+			t.Fatalf("Run 2: rep=%+v err=%v", rep, err)
+		}
+		if src.parses != 1 {
+			t.Fatalf("Run 2 parses = %d, want 1 (should not re-parse)", src.parses)
+		}
+
+		// 2. Leave out unrelated folder: hidden at once, before any collect.
+		if err := leaveout.Add(ctx, held, dataDir, otherDir); err != nil {
+			t.Fatal(err)
+		}
+		if hits := findHits(t, dataDir, "helperonlytoken"); hits != 0 {
+			t.Fatalf("immediately after leave-out hits = %d, want 0", hits)
+		}
+
+		// Bump mtime so both copyOne and finish see s1: must still count 1, and note must NOT be Unplaced.
+		bumped := now.Add(time.Minute)
+		if err := os.Chtimes(subPath, bumped, bumped); err != nil {
+			t.Fatal(err)
+		}
+		rep, err = Run(ctx, held, cfg, []source.Source{src}, bumped)
+		if err != nil || len(rep.Failed) != 0 || rep.MainGoneLeftOut != 1 {
+			t.Fatalf("Run 3 (both copyOne and finish): rep=%+v err=%v, want MainGoneLeftOut=1", rep, err)
+		}
+		s1ID := core.SessionID{Source: "claude", Native: "s1"}
+		st, err := raw.LoadState(ctx, dataDir, s1ID)
+		if err != nil || st.LeftOut == nil || st.LeftOut.Unplaced {
+			t.Fatalf("LeftOut note = %+v (err=%v), want non-nil with Unplaced=false", st.LeftOut, err)
+		}
+		if hits := findHits(t, dataDir, "helperonlytoken"); hits != 0 {
+			t.Fatalf("Run 3 hits = %d, want 0", hits)
+		}
+
+		// Collect again without source change: still counted 1 via finish.
+		rep, err = Run(ctx, held, cfg, []source.Source{src}, bumped)
+		if err != nil || len(rep.Failed) != 0 || rep.MainGoneLeftOut != 1 {
+			t.Fatalf("Run 4: rep=%+v err=%v, want MainGoneLeftOut=1", rep, err)
+		}
+
+		// Rebuild while left out: still not found, no placeholder row, and next collect counts 1.
+		if err := rebuild.Run(ctx, held, cfg, []source.Source{src}); err != nil {
+			t.Fatalf("rebuild.Run: %v", err)
+		}
+		if hits := findHits(t, dataDir, "helperonlytoken"); hits != 0 {
+			t.Fatalf("after rebuild hits = %d, want 0", hits)
+		}
+		rep, err = Run(ctx, held, cfg, []source.Source{src}, bumped)
+		if err != nil || len(rep.Failed) != 0 || rep.MainGoneLeftOut != 1 {
+			t.Fatalf("Run 5 (after rebuild): rep=%+v err=%v, want MainGoneLeftOut=1", rep, err)
+		}
+
+		// 3. Undo folder and delete source file: recovers from raw copy after one collect.
+		if err := leaveout.Undo(ctx, held, dataDir, otherDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(subPath); err != nil {
+			t.Fatal(err)
+		}
+		rep, err = Run(ctx, held, cfg, []source.Source{src}, bumped)
+		if err != nil || len(rep.Failed) != 0 || rep.MainGoneLeftOut != 0 {
+			t.Fatalf("Run 6 (after undo): rep=%+v err=%v, want MainGoneLeftOut=0", rep, err)
+		}
+		if hits := findHits(t, dataDir, "helperonlytoken"); hits != 1 {
+			t.Fatalf("after undo hits = %d, want 1", hits)
+		}
+	})
+
+	t.Run("rebuild_marker_after_helper_then_collect", func(t *testing.T) {
+		root := t.TempDir()
+		dataDir := filepath.Join(root, "data")
+		srcRoot := filepath.Join(root, "claude")
+		helperDir := filepath.Join(root, "helper")
+		markedDir := filepath.Join(root, "marked")
+		for _, d := range []string{helperDir, markedDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		src := claude.New("claude", srcRoot, false)
+		cfg := config.Config{DataDir: dataDir, PackAfterDays: 7}
+		held := takeLock(t, dataDir)
+
+		// Initialize collect.json rules fingerprint before copying so the collect
+		// after rebuild relies on finish's recheck rather than r.rules rebuilding.
+		if rep, err := Run(ctx, held, cfg, []source.Source{src}, now); err != nil || len(rep.Failed) != 0 {
+			t.Fatalf("init Run: rep=%+v err=%v", rep, err)
+		}
+
+		a1Time := now.Add(time.Minute)
+		writeFileAt(t, filepath.Join(srcRoot, "-proj", "a1", "subagents", "agent-a.jsonl"),
+			claudeLine("user", helperDir, "rebuildlatermarkerword"), a1Time)
+		writeFileAt(t, filepath.Join(srcRoot, "-proj", "z1.jsonl"),
+			claudeLine("user", markedDir, "markedlaterword"), now)
+
+		items, err := src.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity := func(b []byte) ([]byte, error) { return b, nil }
+		for _, it := range items {
+			if _, err := raw.Copy(ctx, held, dataDir, src, it, identity); err != nil {
+				t.Fatalf("raw.Copy(%s): %v", it.ID, err)
+			}
+		}
+		rawItems, err := raw.List(ctx, dataDir)
+		if err != nil || len(rawItems) != 2 || rawItems[0].ID.String() != "claude:a1" || rawItems[1].ID.String() != "claude:z1" {
+			t.Fatalf("raw.List = %+v (err=%v), want [claude:a1, claude:z1]", rawItems, err)
+		}
+		if list, err := leaveout.List(ctx, dataDir); err != nil || len(list) != 0 {
+			t.Fatalf("leaveout.List before rebuild = %v (err=%v), want empty", list, err)
+		}
+
+		// Place marker by hand in markedDir while left-out.json is still empty.
+		writeFile(t, filepath.Join(markedDir, leaveout.MarkerName), "")
+		if err := rebuild.Run(ctx, held, cfg, []source.Source{src}); err != nil {
+			t.Fatalf("rebuild.Run: %v", err)
+		}
+
+		list, err := leaveout.List(ctx, dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundMarked := false
+		for _, d := range list {
+			if d == markedDir {
+				foundMarked = true
+			}
+		}
+		if !foundMarked {
+			t.Fatalf("leaveout.List after rebuild = %v, want %s", list, markedDir)
+		}
+		if hits := findHits(t, dataDir, "rebuildlatermarkerword"); hits != 0 {
+			t.Fatalf("after rebuild hits = %d, want 0", hits)
+		}
+		if ids := recentIDs(t, dataDir); len(ids) != 0 {
+			t.Fatalf("after rebuild recent = %v, want empty", ids)
+		}
+
+		// Next collect removes the helper session from the index and counts 1.
+		rep, err := Run(ctx, held, cfg, []source.Source{src}, a1Time)
+		if err != nil || len(rep.Failed) != 0 || rep.MainGoneLeftOut != 1 {
+			t.Fatalf("collect after rebuild: rep=%+v err=%v, want MainGoneLeftOut=1", rep, err)
+		}
+		db, err := index.OpenRead(ctx, filepath.Join(dataDir, index.FileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		for _, q := range []string{
+			`SELECT count(*) FROM sessions WHERE id LIKE 'claude:a1%'`,
+			`SELECT count(*) FROM turns WHERE session_id LIKE 'claude:a1%'`,
+		} {
+			var n int
+			if err := db.SQL().QueryRow(q).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("query %q = %d (err=%v), want 0", q, n, err)
+			}
+		}
+		if hits := findHits(t, dataDir, "rebuildlatermarkerword"); hits != 0 {
+			t.Fatalf("after collect hits = %d, want 0", hits)
+		}
+	})
+
+	t.Run("helper_own_folder_left_out_not_counted", func(t *testing.T) {
+		root := t.TempDir()
+		dataDir := filepath.Join(root, "data")
+		srcRoot := filepath.Join(root, "claude")
+		helperDir := filepath.Join(root, "helper")
+		if err := os.MkdirAll(helperDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFileAt(t, filepath.Join(srcRoot, "-proj", "s1", "subagents", "agent-a.jsonl"),
+			claudeLine("user", helperDir, "ownfolderleftout"), now)
+		src := claude.New("claude", srcRoot, false)
+		cfg := config.Config{DataDir: dataDir, PackAfterDays: 7}
+		held := takeLock(t, dataDir)
+		if err := leaveout.Add(ctx, held, dataDir, helperDir); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := Run(ctx, held, cfg, []source.Source{src}, now)
+		if err != nil || len(rep.Failed) != 0 || rep.MainGoneLeftOut != 0 {
+			t.Fatalf("Run: rep=%+v err=%v, want MainGoneLeftOut=0", rep, err)
+		}
+	})
+
+	t.Run("hasTurns_ignores_same_source_job_with_parent", func(t *testing.T) {
+		root := t.TempDir()
+		dataDir := filepath.Join(root, "data")
+		held := takeLock(t, dataDir)
+		db, err := index.Open(ctx, filepath.Join(dataDir, index.FileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		parentID := core.SessionID{Source: "runs", Native: "empty-parent"}
+		if err := db.WriteSession(ctx, held, core.Session{
+			ID: parentID, Engine: "e", Cwd: "/w", Cwds: []string{"/w"}, Kind: core.KindJob,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.WriteSession(ctx, held, core.Session{
+			ID: core.SessionID{Source: "runs", Native: "child-job"}, Engine: "e", Parent: parentID.String(),
+			Cwd: "/w", Cwds: []string{"/w"}, Kind: core.KindJob,
+			Turns: []core.Turn{{Seq: 1, Time: now, Role: core.RoleUser, Text: "child turn"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		r := &run{db: db}
+		if r.hasTurns(ctx, parentID) {
+			t.Fatalf("hasTurns(%s) = true, want false when only a non-subagent names it as parent", parentID)
+		}
+		if err := db.WriteSession(ctx, held, core.Session{
+			ID: core.SessionID{Source: "runs", Native: "real-sub"}, Engine: "e", Parent: parentID.String(),
+			Cwd: "/w", Cwds: []string{"/w"}, Kind: core.KindSubagent,
+			Turns: []core.Turn{{Seq: 1, Time: now, Role: core.RoleUser, Text: "sub turn"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !r.hasTurns(ctx, parentID) {
+			t.Fatalf("hasTurns(%s) = false, want true when a same-source subagent has turns", parentID)
 		}
 	})
 }

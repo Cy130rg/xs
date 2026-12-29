@@ -22,7 +22,7 @@ func TestSearchRealLinuxSeparateCase(t *testing.T) {
 	}
 	upper := filepath.Join(base, "Private")
 	lower := filepath.Join(base, "private")
-	for _, dir := range []string{upper, lower} {
+	for _, dir := range []string{filepath.Join(upper, ".git"), filepath.Join(lower, ".git")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", dir, err)
 		}
@@ -49,12 +49,12 @@ func TestSearchRealLinuxSeparateCase(t *testing.T) {
 	markers := leaveout.Markers(nil)
 
 	// Plain name stays ambiguous on Linux.
-	if _, err := (Filter{Room: "private"}).WithRoom(ctx, db, dataDir, base, nil, markers); err == nil || !strings.Contains(err.Error(), "is not the name of one folder") {
+	if _, err := withSrc(Filter{Room: "private"}).WithRoom(ctx, db, dataDir, base, nil, markers); err == nil || !strings.Contains(err.Error(), "is not the name of one folder") {
 		t.Errorf("WithRoom(private) on Linux err = %v, want ambiguous error", err)
 	}
 
 	// Path search only finds lower; upper is elsewhere.
-	fPath, err := (Filter{Room: lower}).WithRoom(ctx, db, dataDir, base, nil, markers)
+	fPath, err := withSrc(Filter{Room: lower}).WithRoom(ctx, db, dataDir, base, nil, markers)
 	if err != nil {
 		t.Fatalf("WithRoom(lower path): %v", err)
 	}
@@ -67,7 +67,7 @@ func TestSearchRealLinuxSeparateCase(t *testing.T) {
 	}
 
 	// Search inside lower only finds lower; upper is elsewhere.
-	fHere, err := (Filter{}).WithRoom(ctx, db, dataDir, lower, nil, markers)
+	fHere, err := withSrc(Filter{}).WithRoom(ctx, db, dataDir, lower, nil, markers)
 	if err != nil {
 		t.Fatalf("WithRoom(cwd=lower): %v", err)
 	}

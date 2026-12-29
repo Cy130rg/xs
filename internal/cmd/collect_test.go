@@ -137,11 +137,21 @@ func TestCollectDoneFailingSourceBusyAndArgs(t *testing.T) {
 
 	t.Run("args", func(t *testing.T) {
 		testkit.Env(t)
-		for _, args := range [][]string{{"extra"}, {"--json"}, {"-h"}} {
+		for _, args := range [][]string{{"extra"}, {"--json"}} {
 			var out, errBuf bytes.Buffer
 			if got := Collect(ctx, IO{Out: &out, Err: &errBuf}, args); got != ExitUsage {
 				t.Errorf("Collect(%v) = %d, want %d", args, got, ExitUsage)
 			}
+			if out.Len() != 0 || errBuf.String() != "Usage: xs collect\n" {
+				t.Errorf("Collect(%v) out=%q err=%q, want empty stdout and Usage: xs collect", args, out.String(), errBuf.String())
+			}
+		}
+		var out, errBuf bytes.Buffer
+		if got := Collect(ctx, IO{Out: &out, Err: &errBuf}, []string{"-h"}); got != ExitOK {
+			t.Errorf("Collect([-h]) = %d, want %d", got, ExitOK)
+		}
+		if out.Len() == 0 || errBuf.Len() != 0 {
+			t.Errorf("Collect([-h]) out=%q err=%q, want non-empty stdout and empty stderr", out.String(), errBuf.String())
 		}
 	})
 }
@@ -946,5 +956,76 @@ func TestCollectAgyListErrorsMarkUnfinishedAndKeepHeld(t *testing.T) {
 				t.Fatalf("collect_unfinished = %v, want true", raw["collect_unfinished"])
 			}
 		})
+	}
+}
+
+func TestCollectMainGoneOutput(t *testing.T) {
+	ctx := context.Background()
+	home := testkit.Env(t)
+	dataDir := filepath.Join(home, ".local", "share", "xs")
+	projRoot := filepath.Join(home, "secret-proj-root")
+	helperDir := filepath.Join(home, "helper-work")
+	otherDir := filepath.Join(home, "left-out-other")
+	for _, d := range []string{helperDir, otherDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeHelper := func(native string) {
+		p := filepath.Join(projRoot, "-proj", native, "subagents", "agent-a.jsonl")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		line := `{"type":"user","sessionId":"` + native + `","timestamp":"2026-04-01T10:00:00Z","cwd":"` + helperDir + `","message":{"role":"user","content":"helpermsg"}}` + "\n"
+		if err := os.WriteFile(p, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeHelper("mg1")
+	writeSettings(t, home, config.Config{
+		DataDir: dataDir,
+		Sources: []config.Source{{Name: "claude", Kind: "claude", Path: projRoot}},
+	})
+
+	// 0 left out: no "left out" line.
+	var out, errBuf bytes.Buffer
+	if code := Collect(ctx, IO{Out: &out, Err: &errBuf}, nil); code != ExitOK {
+		t.Fatalf("Collect(0) = %d, out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if strings.Contains(out.String()+errBuf.String(), "left out") {
+		t.Fatalf("Collect(0) unexpectedly printed left out line: out=%q err=%q", out.String(), errBuf.String())
+	}
+
+	// Leave out an unrelated folder -> 1 left out line, exit code 0, no leaked names.
+	out.Reset()
+	errBuf.Reset()
+	if code := LeaveOut(ctx, IO{Out: &out, Err: &errBuf}, []string{otherDir}); code != ExitOK {
+		t.Fatalf("LeaveOut = %d, out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Collect(ctx, IO{Out: &out, Err: &errBuf}, nil); code != ExitOK {
+		t.Fatalf("Collect(1) = %d, want ExitOK, out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	wantOne := "1 session left out: its main conversation is gone and a folder is left out, so xs can't tell whether it belongs to it\n"
+	if !strings.Contains(out.String(), wantOne) || errBuf.String() != "" {
+		t.Fatalf("Collect(1) stdout=%q stderr=%q, want %q", out.String(), errBuf.String(), wantOne)
+	}
+	for _, leak := range []string{"mg1", helperDir, otherDir, projRoot} {
+		if strings.Contains(out.String()+errBuf.String(), leak) {
+			t.Errorf("Collect(1) leaked %q: %q", leak, out.String())
+		}
+	}
+
+	// Add second helper-only session -> plural line, exit code 0.
+	writeHelper("mg2")
+	out.Reset()
+	errBuf.Reset()
+	if code := Collect(ctx, IO{Out: &out, Err: &errBuf}, nil); code != ExitOK {
+		t.Fatalf("Collect(2) = %d, want ExitOK, out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	wantTwo := "2 sessions left out: their main conversation is gone and a folder is left out, so xs can't tell whether they belong to it\n"
+	if !strings.Contains(out.String(), wantTwo) || errBuf.String() != "" {
+		t.Fatalf("Collect(2) stdout=%q stderr=%q, want %q", out.String(), errBuf.String(), wantTwo)
 	}
 }

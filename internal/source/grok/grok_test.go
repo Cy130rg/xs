@@ -184,9 +184,9 @@ func TestParseAllLineTypesAndStableSeq(t *testing.T) {
 	tB1R := time.UnixMilli(1772900007000).UTC()
 
 	wantTurns := []core.Turn{
-		{Seq: 100, Time: wantStart, Role: core.RoleHarness, Text: "harness without prompt index"},
+		{Seq: 100, Time: wantStart, Role: core.RoleSystem, Text: "harness without prompt index"},
 		{Seq: 200, Time: tP0, Role: core.RoleUser, Text: "Which shelf has the jam?"},
-		{Seq: 300, Time: tP0, Role: core.RoleHarness, Text: "auto context"},
+		{Seq: 300, Time: tP0, Role: core.RoleSystem, Text: "auto context"},
 		{Seq: 500, Time: tP0, Role: core.RoleAssistant, Model: "example-model-2", Text: "Checking now."},
 		{Seq: 501, Time: tC1, Role: core.RoleToolCall, Tool: "read_file", Model: "example-model-2", Text: `{"path":"shelves.txt"}`},
 		{Seq: 502, Time: tC2, Role: core.RoleToolCall, Tool: "run_cmd", Model: "example-model-2", Text: `{"cmd":"ls"}`},
@@ -243,9 +243,9 @@ func TestSummaryFallbacksMissingUpdatesLimitsAndPrev(t *testing.T) {
 
 	src := New("grok", "", false)
 	it := itemFromFiles("grok", "s2", files)
-	cwds, unplaced, err := src.Cwds(context.Background(), it, memOpener(files))
-	if err != nil || unplaced || !reflect.DeepEqual(cwds, []string{"/workspace/app"}) {
-		t.Fatalf("Cwds = (%v, %v, %v), want ([/workspace/app], false, nil)", cwds, unplaced, err)
+	cwds, placement, err := src.Cwds(context.Background(), it, memOpener(files))
+	if err != nil || placement != source.Placed || !reflect.DeepEqual(cwds, []string{"/workspace/app"}) {
+		t.Fatalf("Cwds = (%v, %v, %v), want ([/workspace/app], placed, nil)", cwds, placement, err)
 	}
 	sessions, err := src.Parse(context.Background(), it, memOpener(files))
 	if err != nil || len(sessions) != 1 {
@@ -274,9 +274,9 @@ func TestSummaryFallbacksMissingUpdatesLimitsAndPrev(t *testing.T) {
 		baseDir + summaryFile:                 `{"info":{"id":"s2","cwd":"/workspace/app"}}` + "\n",
 		baseDir + chatHistoryFile + ".prev-1": `{"type":"user","content":"old"}` + "\n",
 	}
-	cwds, unplaced, err = src.Cwds(context.Background(), itemFromFiles("grok", "s2", prevOnly), memOpener(prevOnly))
-	if err != nil || unplaced || !reflect.DeepEqual(cwds, []string{"/workspace/app"}) {
-		t.Fatalf("prev-only Cwds = (%v, %v, %v)", cwds, unplaced, err)
+	cwds, placement, err = src.Cwds(context.Background(), itemFromFiles("grok", "s2", prevOnly), memOpener(prevOnly))
+	if err != nil || placement != source.Placed || !reflect.DeepEqual(cwds, []string{"/workspace/app"}) {
+		t.Fatalf("prev-only Cwds = (%v, %v, %v)", cwds, placement, err)
 	}
 }
 
@@ -346,7 +346,7 @@ type recordingSource struct {
 
 func (r *recordingSource) Name() string                                    { return r.inner.Name() }
 func (r *recordingSource) List(ctx context.Context) ([]source.Item, error) { return r.inner.List(ctx) }
-func (r *recordingSource) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, bool, error) {
+func (r *recordingSource) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, source.Placement, error) {
 	return r.inner.Cwds(ctx, it, open)
 }
 func (r *recordingSource) Parse(ctx context.Context, it source.Item, open source.Opener) ([]core.Session, error) {

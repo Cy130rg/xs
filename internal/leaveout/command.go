@@ -10,6 +10,7 @@ import (
 	"xs/internal/fsx"
 	"xs/internal/lock"
 	"xs/internal/rooms"
+	"xs/internal/source"
 )
 
 // Exclude records dir (and its target when linked), places .xs-leave-out if none of
@@ -139,7 +140,7 @@ func readmit(ctx context.Context, held *lock.Held, dataDir, dir string, markers 
 			return err
 		}
 	}
-	if stillOut, err := Judge(ctx, dataDir, []string{clean}, false, names); err != nil {
+	if stillOut, err := Judge(ctx, dataDir, []string{clean}, source.Placed, names); err != nil {
 		return err
 	} else if stillOut {
 		if dirs, merr := Marked([]string{clean}, names); merr == nil && len(dirs) > 0 {
@@ -149,7 +150,7 @@ func readmit(ctx context.Context, held *lock.Held, dataDir, dir string, markers 
 	} else if !removed {
 		return fmt.Errorf("leaveout readmit: %q is not left out", clean)
 	}
-	_, err = fmt.Fprintf(out, "Let %q in again from the next xs collect; erased sessions stay erased. Any folder with an entry of its own, such as a git worktree, stays out: see xs leave-out --list.\n", clean)
+	_, err = fmt.Fprintf(out, "Let %q in again: run xs collect to bring everything back; erased sessions stay erased. Any folder with an entry of its own, such as a git worktree, stays out: see xs leave-out --list.\n", clean)
 	return err
 }
 

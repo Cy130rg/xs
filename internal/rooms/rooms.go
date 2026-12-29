@@ -18,8 +18,15 @@ const maxSuggestions = 5
 // .git entry or lying strictly below a rule's root with its marker file.
 // If no rule or .git entry matches, it returns the resolved cwd itself.
 func Resolve(cwd string, rules []config.RoomRule) (string, error) {
+	room, _, err := Find(cwd, rules)
+	return room, err
+}
+
+// Find works like Resolve and also reports whether the walk upward found a
+// .git entry or a directory matching a rule.
+func Find(cwd string, rules []config.RoomRule) (string, bool, error) {
 	if cwd == "" || !filepath.IsAbs(cwd) {
-		return "", fmt.Errorf("rooms resolve: cwd must be an absolute path: %q", cwd)
+		return "", false, fmt.Errorf("rooms resolve: cwd must be an absolute path: %q", cwd)
 	}
 	start := filepath.Clean(MainCheckout(ResolveLinks(cwd)))
 	var norm []config.RoomRule
@@ -34,16 +41,16 @@ func Resolve(cwd string, rules []config.RoomRule) (string, error) {
 	}
 	for dir := start; ; {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-			return dir, nil
+			return dir, true, nil
 		}
 		for _, r := range norm {
 			if isStrictlyBelow(dir, r.Root) && hasMarkerFile(filepath.Join(dir, r.Marker)) {
-				return dir, nil
+				return dir, true, nil
 			}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return start, nil
+			return start, false, nil
 		}
 		dir = parent
 	}

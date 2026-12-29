@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 
@@ -23,22 +22,18 @@ func Recent(ctx context.Context, io IO, args []string) int {
 	}
 	var f search.Filter
 	fs := flag.NewFlagSet("recent", flag.ContinueOnError)
-	fs.SetOutput(io.Err)
 	if err := BindFilterFlags(fs, &f); err != nil {
 		return fail(ExitFail, "%v", err)
 	}
 	if err := bindKindFlag(fs, &f); err != nil {
 		return fail(ExitFail, "%v", err)
 	}
-	limit := fs.Int("limit", 20, "maximum sessions to show")
-	asJSON := fs.Bool("json", false, "output JSON")
+	limit := fs.Int("limit", 20, "`N` show up to N sessions, not 20")
+	asJSON := fs.Bool("json", false, "for programs: JSON")
 
 	words, err := parseArgs(fs, args)
 	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return ExitOK
-		}
-		return ExitUsage
+		return flagResult(io, "recent", fs, err)
 	}
 	if len(words) != 0 {
 		_, _ = fmt.Fprintln(io.Err, "recent takes no words; to search for the word recent, type: xs -- recent WORDS")
@@ -76,7 +71,11 @@ func Recent(ctx context.Context, io IO, args []string) int {
 		return ExitFail
 	}
 	if len(res.Sessions) == 0 {
-		_, _ = fmt.Fprintln(io.Out, "xs: no sessions found")
+		if f.Source != "" && !f.HasSource(f.Source) {
+			_, _ = fmt.Fprintf(io.Out, "xs: no sessions found%s\n", unknownSourceSuffix(f.Source, f.SourceNames()))
+		} else {
+			_, _ = fmt.Fprintln(io.Out, "xs: no sessions found")
+		}
 		return ExitFail
 	}
 	for _, s := range res.Sessions {

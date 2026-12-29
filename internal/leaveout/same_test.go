@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"xs/internal/rooms"
+	"xs/internal/source"
 	"xs/internal/testkit"
 )
 
@@ -90,10 +91,10 @@ func TestCaseInsensitiveLeaveOutAndReadmit(t *testing.T) {
 		t.Fatalf("List = (%v, %v), want [%s]", list, err, upper)
 	}
 	// Session in ~/private/x is left out; ~/Privateer is allowed.
-	if left, err := Judge(ctx, dataDir, []string{lowerChild}, false, Markers(nil)); !left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{lowerChild}, source.Placed, Markers(nil)); !left || err != nil {
 		t.Fatalf("Judge(lowerChild) = (%v, %v), want (true, nil)", left, err)
 	}
-	if left, err := Judge(ctx, dataDir, []string{sibling}, false, Markers(nil)); left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{sibling}, source.Placed, Markers(nil)); left || err != nil {
 		t.Fatalf("Judge(sibling) = (%v, %v), want (false, nil)", left, err)
 	}
 
@@ -105,7 +106,7 @@ func TestCaseInsensitiveLeaveOutAndReadmit(t *testing.T) {
 	if list, err := List(ctx, dataDir); err != nil || len(list) != 0 {
 		t.Fatalf("List after Readmit(lower) = (%v, %v), want empty", list, err)
 	}
-	if left, err := Judge(ctx, dataDir, []string{lowerChild}, false, Markers(nil)); left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{lowerChild}, source.Placed, Markers(nil)); left || err != nil {
 		t.Fatalf("Judge(lowerChild) after Readmit(lower) = (%v, %v), want (false, nil)", left, err)
 	}
 
@@ -117,7 +118,7 @@ func TestCaseInsensitiveLeaveOutAndReadmit(t *testing.T) {
 	if err := Readmit(ctx, held, dataDir, upper, Markers(nil), &out); err != nil {
 		t.Fatalf("Readmit(upper): %v", err)
 	}
-	if left, err := Judge(ctx, dataDir, []string{lowerChild}, false, Markers(nil)); left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{lowerChild}, source.Placed, Markers(nil)); left || err != nil {
 		t.Fatalf("Judge(lowerChild) after Readmit(upper) = (%v, %v), want (false, nil)", left, err)
 	}
 
@@ -139,7 +140,7 @@ func TestCaseInsensitiveLeaveOutAndReadmit(t *testing.T) {
 	if list, err := List(ctx, dataDir); err != nil || len(list) != 0 {
 		t.Fatalf("List after Readmit(lower) with both spellings = (%v, %v), want empty", list, err)
 	}
-	if left, err := Judge(ctx, dataDir, []string{lowerChild}, false, Markers(nil)); left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{lowerChild}, source.Placed, Markers(nil)); left || err != nil {
 		t.Fatalf("Judge(lowerChild) after Readmit(lower) with both spellings = (%v, %v), want (false, nil)", left, err)
 	}
 
@@ -148,7 +149,7 @@ func TestCaseInsensitiveLeaveOutAndReadmit(t *testing.T) {
 		t.Fatalf("Add(upper) for err case: %v", err)
 	}
 	d.lstatErr = map[string]error{upper: os.ErrPermission}
-	if left, err := Judge(ctx, dataDir, []string{lowerChild}, false, Markers(nil)); !left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{lowerChild}, source.Placed, Markers(nil)); !left || err != nil {
 		t.Fatalf("Judge(lowerChild) with permission error = (%v, %v), want (true, nil)", left, err)
 	}
 }

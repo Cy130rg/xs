@@ -495,3 +495,85 @@ func TestMatchOrderIndependent(t *testing.T) {
 		}
 	}
 }
+
+func TestFind(t *testing.T) {
+	home := testkit.Env(t)
+	if resolved, err := filepath.EvalSymlinks(home); err == nil {
+		home = resolved
+	}
+
+	// Regular git repository and subfolder.
+	repo := filepath.Join(home, "repo")
+	repoSub := filepath.Join(repo, "sub")
+	mustMkdir(t, repoSub)
+	runGit(t, repo, "init", "-b", "main")
+	runGit(t, repo, "-c", "user.name=Test User", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial")
+
+	// Linked git worktree and subfolder.
+	wt := filepath.Join(home, "wt-feature")
+	wtSub := filepath.Join(wt, "deep")
+	runGit(t, repo, "worktree", "add", wt, "-b", "feature")
+	mustMkdir(t, wtSub)
+
+	// Folder matching a folder_markers rule and subfolder.
+	spacesRoot := filepath.Join(home, "spaces")
+	marked := filepath.Join(spacesRoot, "desk")
+	markedSub := filepath.Join(marked, "notes")
+	mustMkdir(t, markedSub)
+	mustWrite(t, filepath.Join(marked, "PROJECT.md"), "ok\n")
+	// Marker directly on root must not match root itself.
+	mustWrite(t, filepath.Join(spacesRoot, "PROJECT.md"), "no\n")
+
+	// Plain folder.
+	plain := filepath.Join(home, "plain")
+	mustMkdir(t, plain)
+
+	rules := []config.RoomRule{{Root: spacesRoot, Marker: "PROJECT.md"}}
+
+	tests := []struct {
+		name      string
+		cwd       string
+		wantRoom  string
+		wantFound bool
+		wantErr   bool
+	}{
+		{name: "repo", cwd: repo, wantRoom: repo, wantFound: true},
+		{name: "repo subfolder", cwd: repoSub, wantRoom: repo, wantFound: true},
+		{name: "linked worktree", cwd: wt, wantRoom: repo, wantFound: true},
+		{name: "linked worktree subfolder", cwd: wtSub, wantRoom: repo, wantFound: true},
+		{name: "marked folder", cwd: marked, wantRoom: marked, wantFound: true},
+		{name: "marked subfolder", cwd: markedSub, wantRoom: marked, wantFound: true},
+		{name: "plain folder", cwd: plain, wantRoom: plain, wantFound: false},
+		{name: "marker root itself", cwd: spacesRoot, wantRoom: spacesRoot, wantFound: false},
+		{name: "empty cwd", cwd: "", wantErr: true},
+		{name: "relative cwd", cwd: "rel/dir", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotRoom, gotFound, err := Find(tc.cwd, rules)
+			resolvedRoom, resolvedErr := Resolve(tc.cwd, rules)
+			if tc.wantErr {
+				if err == nil || resolvedErr == nil {
+					t.Fatalf("Find=%v Resolve=%v, want both errors", err, resolvedErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Find(%q) error: %v", tc.cwd, err)
+			}
+			if resolvedErr != nil {
+				t.Fatalf("Resolve(%q) error: %v", tc.cwd, resolvedErr)
+			}
+			if gotFound != tc.wantFound {
+				t.Errorf("Find(%q) found = %v, want %v", tc.cwd, gotFound, tc.wantFound)
+			}
+			if gotRoom != tc.wantRoom {
+				t.Errorf("Find(%q) room = %q, want %q", tc.cwd, gotRoom, tc.wantRoom)
+			}
+			if resolvedRoom != gotRoom {
+				t.Errorf("Resolve(%q) = %q, Find returned %q", tc.cwd, resolvedRoom, gotRoom)
+			}
+		})
+	}
+}

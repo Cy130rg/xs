@@ -29,7 +29,7 @@ func BuildSources(cfg config.Config) ([]source.Source, error) {
 			src = agy.New(s.Name, s.Path, s.Worker)
 		case "grok":
 			src = grok.New(s.Name, s.Path, s.Worker)
-		case "worker":
+		case "worker", "session-format":
 			src = worker.New(s.Name, s.Path, s.Worker)
 		default:
 			return nil, fmt.Errorf("build sources: unknown source kind %q for %q", s.Kind, s.Name)

@@ -291,9 +291,9 @@ type cancelOnCwdsSource struct {
 	cancel context.CancelFunc
 }
 
-func (c *cancelOnCwdsSource) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, bool, error) {
+func (c *cancelOnCwdsSource) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, source.Placement, error) {
 	c.cancel()
-	return nil, false, ctx.Err()
+	return nil, source.Placed, ctx.Err()
 }
 
 func TestCollectCleanFailureAndFinishError(t *testing.T) {

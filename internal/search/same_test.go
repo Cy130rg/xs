@@ -65,7 +65,7 @@ func TestSearchCaseInsensitiveFolders(t *testing.T) {
 	lower := filepath.Join(base, "private")
 	upperSub := filepath.Join(upper, "sub")
 	other := filepath.Join(base, "Other")
-	for _, dir := range []string{upper, upperSub, other} {
+	for _, dir := range []string{filepath.Join(upper, ".git"), filepath.Join(lower, ".git"), upperSub, other} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", dir, err)
 		}
@@ -107,7 +107,7 @@ func TestSearchCaseInsensitiveFolders(t *testing.T) {
 	markers := leaveout.Markers(nil)
 
 	// --folder private merges both spellings into one match (not ambiguous).
-	fName, err := (Filter{Room: "private"}).WithRoom(ctx, db, dataDir, base, nil, markers)
+	fName, err := withSrc(Filter{Room: "private"}).WithRoom(ctx, db, dataDir, base, nil, markers)
 	if err != nil {
 		t.Fatalf("WithRoom(private): %v", err)
 	}
@@ -120,12 +120,12 @@ func TestSearchCaseInsensitiveFolders(t *testing.T) {
 	}
 
 	// Partial typo "priv" must NOT collapse the two spellings into a silent match.
-	if _, err := (Filter{Room: "priv"}).WithRoom(ctx, db, dataDir, base, nil, markers); err == nil || !strings.Contains(err.Error(), "is not the name of one folder") {
+	if _, err := withSrc(Filter{Room: "priv"}).WithRoom(ctx, db, dataDir, base, nil, markers); err == nil || !strings.Contains(err.Error(), "is not the name of one folder") {
 		t.Errorf("WithRoom(priv) err = %v, want ambiguous suggestion error", err)
 	}
 
 	// --folder ~/private finds both spellings AND subfolder.
-	fPath, err := (Filter{Room: lower}).WithRoom(ctx, db, dataDir, base, nil, markers)
+	fPath, err := withSrc(Filter{Room: lower}).WithRoom(ctx, db, dataDir, base, nil, markers)
 	if err != nil {
 		t.Fatalf("WithRoom(lower path): %v", err)
 	}
@@ -138,7 +138,7 @@ func TestSearchCaseInsensitiveFolders(t *testing.T) {
 	}
 
 	// Search inside ~/private finds both spellings (not subfolder).
-	fHere, err := (Filter{}).WithRoom(ctx, db, dataDir, lower, nil, markers)
+	fHere, err := withSrc(Filter{}).WithRoom(ctx, db, dataDir, lower, nil, markers)
 	if err != nil {
 		t.Fatalf("WithRoom(cwd=lower): %v", err)
 	}
@@ -151,7 +151,7 @@ func TestSearchCaseInsensitiveFolders(t *testing.T) {
 	}
 
 	// RoomBelow is preserved for both empty Room (cwd) and plain folder name.
-	fHereBelow, err := (Filter{RoomBelow: true}).WithRoom(ctx, db, dataDir, lower, nil, markers)
+	fHereBelow, err := withSrc(Filter{RoomBelow: true}).WithRoom(ctx, db, dataDir, lower, nil, markers)
 	if err != nil {
 		t.Fatalf("WithRoom(cwd=lower, below): %v", err)
 	}
@@ -166,7 +166,7 @@ func TestSearchCaseInsensitiveFolders(t *testing.T) {
 		t.Errorf("Find(cwd=lower, below) hits=%v total=%d elsewhere=%d, want [s-sub s-lower s-upper] 3 1", got, resHereBelow.Total, resHereBelow.Elsewhere)
 	}
 
-	fNameBelow, err := (Filter{Room: "private", RoomBelow: true}).WithRoom(ctx, db, dataDir, base, nil, markers)
+	fNameBelow, err := withSrc(Filter{Room: "private", RoomBelow: true}).WithRoom(ctx, db, dataDir, base, nil, markers)
 	if err != nil {
 		t.Fatalf("WithRoom(private, below): %v", err)
 	}
@@ -201,7 +201,7 @@ func TestSearchCaseInsensitiveFolders(t *testing.T) {
 
 	// Disk error counts as "not this folder" instead of failing WithRoom/Find.
 	d.lstatErr = map[string]error{upper: os.ErrPermission}
-	fErr, err := (Filter{Room: lower}).WithRoom(ctx, db, dataDir, base, nil, markers)
+	fErr, err := withSrc(Filter{Room: lower}).WithRoom(ctx, db, dataDir, base, nil, markers)
 	if err != nil {
 		t.Fatalf("WithRoom(lower) with permission error: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestWithRoomBelowPreserved(t *testing.T) {
 	private := filepath.Join(base, "Private")
 	sub := filepath.Join(private, "sub")
 	other := filepath.Join(base, "Other")
-	for _, dir := range []string{sub, other} {
+	for _, dir := range []string{filepath.Join(private, ".git"), sub, other} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", dir, err)
 		}
@@ -257,7 +257,7 @@ func TestWithRoomBelowPreserved(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			gotFilter, err := tc.in.WithRoom(ctx, db, dataDir, tc.cwd, nil, markers)
+			gotFilter, err := withSrc(tc.in).WithRoom(ctx, db, dataDir, tc.cwd, nil, markers)
 			if err != nil {
 				t.Fatalf("WithRoom: %v", err)
 			}

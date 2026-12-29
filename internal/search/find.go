@@ -3,6 +3,8 @@ package search
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"xs/internal/core"
 	"xs/internal/index"
@@ -43,13 +45,20 @@ func headSnippet(s string, max int) string {
 	return s
 }
 
-// FindResult holds matching hits, the total allowed hit count, and the count
-// of allowed non-worker hits in other folders.
+// HiddenCount records the number of matching allowed hits in one hidden source.
+type HiddenCount struct {
+	Source string `json:"source"`
+	Hits   int    `json:"hits"`
+}
+
+// FindResult holds matching hits, the total allowed hit count, the count
+// of allowed hits in other folders, and hit counts in hidden sources.
 type FindResult struct {
-	Notice    string     `json:"notice"`
-	Hits      []core.Hit `json:"hits"`
-	Total     int        `json:"total"`
-	Elsewhere int        `json:"elsewhere"`
+	Notice    string        `json:"notice"`
+	Hits      []core.Hit    `json:"hits"`
+	Total     int           `json:"total"`
+	Elsewhere int           `json:"elsewhere"`
+	Hidden    []HiddenCount `json:"hidden"`
 }
 
 // Find searches the index for words matching f, returning at most limit hits
@@ -58,6 +67,9 @@ type FindResult struct {
 func Find(ctx context.Context, db *index.DB, dataDir, words string, f Filter, limit int, markers []string) (FindResult, error) {
 	if limit < 1 {
 		return FindResult{}, fmt.Errorf("search find: limit must be at least 1")
+	}
+	if !f.sourcesSet {
+		return FindResult{}, fmt.Errorf("search filter: sources not set")
 	}
 	match := ""
 	if words != "" {
@@ -95,7 +107,13 @@ func Find(ctx context.Context, db *index.DB, dataDir, words string, f Filter, li
 			}
 		}
 	}
-	return FindResult{Notice: core.Notice, Hits: hits, Total: total, Elsewhere: elsewhere}, nil
+	hidden := []HiddenCount{}
+	if f.Source == "" && !f.Workers {
+		if hidden, err = findHidden(ctx, db, match, f, j); err != nil {
+			return FindResult{}, err
+		}
+	}
+	return FindResult{Notice: core.Notice, Hits: hits, Total: total, Elsewhere: elsewhere, Hidden: hidden}, nil
 }
 
 func findMatches(ctx context.Context, db *index.DB, match, where string, args []any, j *judge, limit int) ([]int64, int, error) {
@@ -159,7 +177,7 @@ func findHit(ctx context.Context, db *index.DB, match string, turnID int64) (cor
 	if h.Time, err = index.ParseTime(timeStr); err != nil {
 		return core.Hit{}, fmt.Errorf("search find hit time: %w", err)
 	}
-	h.Session, h.Role, h.Untrusted = sess, core.Role(role), sess.Untrusted
+	h.Session, h.Role, h.Untrusted = sess, core.ParseRole(role), sess.Untrusted
 	return h, rows.Err()
 }
 
@@ -196,4 +214,46 @@ func findElsewhere(ctx context.Context, db *index.DB, match string, f Filter, j 
 		}
 	}
 	return total, rows.Err()
+}
+
+func findHidden(ctx context.Context, db *index.DB, match string, f Filter, j *judge) ([]HiddenCount, error) {
+	where, args, err := hiddenTurnWhere(ctx, db, f)
+	if err != nil {
+		return nil, err
+	}
+	from, qArgs := findSource(match, args)
+	q := `SELECT t.session_id, s.source, COUNT(*)` + from + `(` + where + `) GROUP BY t.session_id, s.source`
+	rows, err := db.SQL().QueryContext(ctx, q, qArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("search find hidden: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	counts := make(map[string]int)
+	for rows.Next() {
+		var sid, src string
+		var n int
+		if err := rows.Scan(&sid, &src, &n); err != nil {
+			return nil, fmt.Errorf("search find hidden: %w", err)
+		}
+		out, err := j.leftOut(ctx, sid)
+		if err != nil {
+			return nil, err
+		}
+		if !out {
+			counts[src] += n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]HiddenCount, 0, len(counts))
+	for src, n := range counts {
+		if n > 0 {
+			out = append(out, HiddenCount{Source: src, Hits: n})
+		}
+	}
+	slices.SortFunc(out, func(a, b HiddenCount) int {
+		return strings.Compare(a.Source, b.Source)
+	})
+	return out, nil
 }

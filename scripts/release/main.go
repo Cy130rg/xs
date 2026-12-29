@@ -54,8 +54,7 @@ var (
 		"docs/install-archive.md",
 		"docs/settings.md",
 		"docs/privacy.md",
-		"docs/secrets.md",
-		"docs/worker-format.md",
+		"docs/session-format.md",
 		"docs/xs.gif",
 	}
 	releaseLicences = []string{"LICENSE", "NOTICE", "THIRD_PARTY_LICENSES"}

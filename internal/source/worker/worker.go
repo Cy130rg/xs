@@ -2,14 +2,12 @@ package worker
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -27,6 +25,8 @@ const MaxFileSize = 64 << 20
 const (
 	maxIDLen           = 200
 	maxRoomLen         = 200
+	maxCwdRunes        = 4096
+	maxParentRunes     = 300
 	maxToolCallRunes   = 4000
 	maxToolResultRunes = 2000
 )
@@ -212,13 +212,13 @@ func (l *limitReader) Read(p []byte) (int, error) {
 func (l *limitReader) Close() error { return l.rc.Close() }
 
 // Cwds returns the first-line cwd of each .jsonl and .jsonl.prev-N file in it.
-// Missing, relative, or invalid first lines set unplaced to true.
-func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, bool, error) {
+// Missing, relative, or invalid first lines return source.Unplaced.
+func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, source.Placement, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, true, fmt.Errorf("worker cwds %q: %w", it.ID.String(), err)
+		return nil, source.Unplaced, fmt.Errorf("worker cwds %q: %w", it.ID.String(), err)
 	}
 	if open == nil {
-		return nil, true, fmt.Errorf("worker cwds %q: nil opener", it.ID.String())
+		return nil, source.Unplaced, fmt.Errorf("worker cwds %q: nil opener", it.ID.String())
 	}
 	seen := map[string]bool{}
 	var cwds []string
@@ -229,7 +229,7 @@ func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) (
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return cwds, true, fmt.Errorf("worker cwds %q: %w", it.ID.String(), err)
+			return cwds, source.Unplaced, fmt.Errorf("worker cwds %q: %w", it.ID.String(), err)
 		}
 		rc, err := open(ctx, f)
 		if err != nil {
@@ -260,24 +260,35 @@ func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) (
 			cwds = append(cwds, hdr.Cwd)
 		}
 	}
-	return cwds, unplaced || len(cwds) == 0, errors.Join(errs...)
+	if unplaced || len(cwds) == 0 {
+		return cwds, source.Unplaced, errors.Join(errs...)
+	}
+	return cwds, source.Placed, errors.Join(errs...)
 }
 
-type record struct {
-	Type    string `json:"type"`
-	Version *int   `json:"version"`
-	Engine  string `json:"engine"`
-	Project string `json:"project"`
-	Cwd     string `json:"cwd"`
-	Title   string `json:"title"`
-	Job     string `json:"job"`
-	Started string `json:"started"`
-	Time    string `json:"time"`
-	Role    string `json:"role"`
-	Text    string `json:"text"`
-	Tool    string `json:"tool"`
-	Model   string `json:"model"`
-	IsError bool   `json:"is_error"`
+type sessionHeader struct {
+	Type     string          `json:"type"`
+	Version  *int            `json:"version"`
+	Engine   string          `json:"engine"`
+	Folder   string          `json:"folder"`
+	Project  string          `json:"project"`
+	Cwd      string          `json:"cwd"`
+	Title    string          `json:"title"`
+	Job      string          `json:"job"`
+	Model    string          `json:"model"`
+	Started  string          `json:"started"`
+	Attended *bool           `json:"attended"`
+	Parent   json.RawMessage `json:"parent"`
+}
+
+type turnRecord struct {
+	Type    string  `json:"type"`
+	Time    string  `json:"time"`
+	Role    string  `json:"role"`
+	Text    *string `json:"text"`
+	Tool    string  `json:"tool"`
+	Model   string  `json:"model"`
+	IsError bool    `json:"is_error"`
 }
 
 // Parse parses a worker session transcript from open. Source prefix and Worker
@@ -318,17 +329,31 @@ func (s *Source) Parse(ctx context.Context, it source.Item, open source.Opener) 
 	if err != nil {
 		return nil, err
 	}
-	room, title := hdr.Project, hdr.Title
+	room := hdr.Folder
+	if room == "" {
+		room = hdr.Project
+	}
 	if len(room) > maxRoomLen {
 		room = room[:maxRoomLen]
 	}
+	title := hdr.Title
 	if title == "" {
 		title = hdr.Job
 	}
+	unattended := s.worker
+	kind := core.KindJob
+	if hdr.Attended != nil {
+		if !*hdr.Attended {
+			unattended = true
+		} else if !s.worker {
+			kind = core.KindConversation
+		}
+	}
+	parent := parseParent(hdr.Parent)
 	sess := core.Session{
 		ID:     core.SessionID{Source: s.name, Native: it.ID.Native},
 		Engine: hdr.Engine, Room: room, Cwd: hdr.Cwd, Title: title,
-		Kind: core.KindJob, Worker: s.worker, Cwds: []string{hdr.Cwd},
+		Parent: parent, Kind: kind, Worker: unattended, Cwds: []string{hdr.Cwd},
 	}
 	trackTime(&sess, hdr.Started)
 	for lineNum := 1; readErr != io.EOF; lineNum++ {
@@ -339,26 +364,19 @@ func (s *Source) Parse(ctx context.Context, it source.Item, open source.Opener) 
 		if readErr != nil && readErr != io.EOF {
 			return nil, fmt.Errorf("worker parse %q: %w", mainFile.Rel, readErr)
 		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
+		rec, role, kind, _ := inspectBodyLine(line, lineNum+1)
+		switch kind {
+		case bodyBlank:
 			continue
-		}
-		var rec record
-		if trimmed[0] != '{' || json.Unmarshal(trimmed, &rec) != nil {
-			sess.Skipped++
-			continue
-		}
-		switch rec.Type {
-		case "turn":
-			role := core.Role(rec.Role)
-			if !role.Valid() {
-				sess.Skipped++
-				continue
-			}
+		case bodyTurn:
 			ts := trackTime(&sess, rec.Time)
-			model, text := rec.Model, rec.Text
+			model := rec.Model
 			if model == "" {
 				model = hdr.Model
+			}
+			var text string
+			if rec.Text != nil {
+				text = *rec.Text
 			}
 			if role == core.RoleToolCall {
 				text = truncateRunes(text, maxToolCallRunes)
@@ -368,10 +386,10 @@ func (s *Source) Parse(ctx context.Context, it source.Item, open source.Opener) 
 			sess.Turns = append(sess.Turns, core.Turn{
 				Seq: lineNum, Time: ts, Role: role, Tool: rec.Tool, Model: model, Text: text, IsError: rec.IsError,
 			})
-		case "end":
+		case bodyEnd:
 			sess.Finished = true
 			trackTime(&sess, rec.Time)
-		default:
+		case bodySkipped:
 			sess.Skipped++
 		}
 	}
@@ -383,22 +401,34 @@ func (s *Source) Parse(ctx context.Context, it source.Item, open source.Opener) 
 	return []core.Session{sess}, nil
 }
 
-func parseHeader(line []byte, rel string) (record, error) {
-	trimmed := bytes.TrimSpace(line)
-	var h record
-	if len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &h) != nil || h.Type != "session" {
-		return record{}, fmt.Errorf("worker %q: invalid first line", rel)
-	}
-	if h.Version == nil {
-		return record{}, fmt.Errorf("worker %q: invalid first line: missing version", rel)
-	}
-	if *h.Version != 1 {
-		return record{}, fmt.Errorf("worker %q: unsupported version %d", rel, *h.Version)
-	}
-	if !isTokenChars(h.Engine, true) || !isTokenChars(h.Project, true) || !filepath.IsAbs(h.Cwd) || strings.ContainsRune(h.Cwd, 0) {
-		return record{}, fmt.Errorf("worker %q: invalid first line", rel)
+func parseHeader(line []byte, rel string) (sessionHeader, error) {
+	h, findings, ok := inspectHeaderLine(line)
+	if !ok {
+		for _, f := range findings {
+			if f.Effect == effectLeaveOut {
+				return sessionHeader{}, fmt.Errorf("worker %q: invalid first line: %s", rel, f.Reason)
+			}
+		}
+		return sessionHeader{}, fmt.Errorf("worker %q: invalid first line", rel)
 	}
 	return h, nil
+}
+
+func parseParent(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var p string
+	if json.Unmarshal(raw, &p) != nil {
+		return ""
+	}
+	if utf8.RuneCountInString(p) > maxParentRunes {
+		return ""
+	}
+	if _, err := core.ParseSessionID(p); err != nil {
+		return ""
+	}
+	return p
 }
 
 func nativeID(rel string) (string, bool) {

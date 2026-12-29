@@ -10,6 +10,7 @@ import (
 	"xs/internal/index"
 	"xs/internal/leaveout"
 	"xs/internal/search"
+	"xs/internal/source"
 )
 
 func openIndex(ctx context.Context, f search.Filter) (*index.DB, string, search.Filter, []string, error) {
@@ -20,7 +21,7 @@ func openIndex(ctx context.Context, f search.Filter) (*index.DB, string, search.
 	}
 	dataDir := paths.Data
 	markers := leaveout.Markers(cfg.LeaveOutMarkers)
-	if _, err := leaveout.Judge(ctx, dataDir, nil, false, markers); err != nil {
+	if _, err := leaveout.Judge(ctx, dataDir, nil, source.Placed, markers); err != nil {
 		if ctx.Err() != nil {
 			return nil, "", zero, nil, ctx.Err()
 		}
@@ -40,12 +41,13 @@ func openIndex(ctx context.Context, f search.Filter) (*index.DB, string, search.
 		}
 	}
 	var cwd string
-	if !f.AllRooms {
+	if !f.AllRooms && (f.Room != "" || (!f.Workers && f.Source == "")) {
 		if cwd, err = os.Getwd(); err != nil {
 			_ = db.Close()
 			return nil, "", zero, nil, err
 		}
 	}
+	f = f.WithSources(cfg.Sources)
 	resolved, err := f.WithRoom(ctx, db, dataDir, cwd, cfg.Rooms, markers)
 	if err != nil {
 		_ = db.Close()

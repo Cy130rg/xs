@@ -244,7 +244,7 @@ func TestWriteSessionValidationAndGuards(t *testing.T) {
 		}
 	}
 
-	for _, role := range []core.Role{"", "system"} {
+	for _, role := range []core.Role{"", "unknown", core.RoleLegacyHarness} {
 		s := valid
 		s.Turns = []core.Turn{{Seq: 1, Role: role, Text: "x"}}
 		if err := db.WriteSession(context.Background(), held, s); err == nil {
@@ -300,7 +300,7 @@ func TestWriteSessionRoundTripAndUpdate(t *testing.T) {
 			{Seq: 2, Time: time.Time{}, Role: core.RoleAssistant, Model: "example-model-1", Text: "plan"},
 			{Seq: 3, Time: started.Add(time.Second), Role: core.RoleToolCall, Tool: "shell", Text: "ls"},
 			{Seq: 4, Time: started.Add(2 * time.Second), Role: core.RoleToolResult, Tool: "shell", Text: "boom", IsError: true},
-			{Seq: 5, Time: ended, Role: core.RoleHarness, Text: "harness note"},
+			{Seq: 5, Time: ended, Role: core.RoleSystem, Text: "system note"},
 		},
 	}
 

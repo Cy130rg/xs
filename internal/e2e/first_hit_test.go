@@ -356,8 +356,11 @@ func TestFirstHit(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("xs build -A -W: exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
-	if !strings.Contains(stdout, "workers:job-1") || !strings.Contains(stdout, "[UNTRUSTED WORKER]") {
-		t.Fatalf("xs build -A -W: expected worker id and untrusted mark:\n%s", stdout)
+	if !strings.Contains(stdout, "workers:job-1") || !strings.Contains(stdout, "[unattended]") {
+		t.Fatalf("xs build -A -W: expected worker id and unattended mark:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "[UNTRUSTED WORKER]") {
+		t.Fatalf("xs build -A -W: unexpectedly contains [UNTRUSTED WORKER]:\n%s", stdout)
 	}
 	if strings.Contains(stdout, "claude:sess-alpha-1") {
 		t.Fatalf("xs build -A -W: non-worker session unexpectedly included:\n%s", stdout)
@@ -381,6 +384,9 @@ func TestFirstHit(t *testing.T) {
 	}
 	if !foundWorker {
 		t.Fatalf("xs build -A -W --json: expected untrusted workers:job-1 hit, got %+v", workerRes)
+	}
+	if !strings.Contains(stdout, `"unattended": true`) || !strings.Contains(stdout, `"worker": true`) {
+		t.Fatalf("xs build -A -W --json: expected unattended and worker fields:\n%s", stdout)
 	}
 
 	// Step D: Append a new turn, run xs collect, and search the new word.

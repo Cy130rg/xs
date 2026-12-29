@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"xs/internal/source"
 	"xs/internal/testkit"
 )
 
@@ -28,10 +29,10 @@ func TestRealLinuxSeparateCaseLeaveOut(t *testing.T) {
 	if err := Add(ctx, held, dataDir, upper); err != nil {
 		t.Fatalf("Add(upper): %v", err)
 	}
-	if left, err := Judge(ctx, dataDir, []string{lower}, false, Markers(nil)); left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{lower}, source.Placed, Markers(nil)); left || err != nil {
 		t.Fatalf("Judge(lower) = (%v, %v), want (false, nil)", left, err)
 	}
-	if left, err := Judge(ctx, dataDir, []string{lowerChild}, false, Markers(nil)); left || err != nil {
+	if left, err := Judge(ctx, dataDir, []string{lowerChild}, source.Placed, Markers(nil)); left || err != nil {
 		t.Fatalf("Judge(lowerChild) = (%v, %v), want (false, nil)", left, err)
 	}
 	var out bytes.Buffer

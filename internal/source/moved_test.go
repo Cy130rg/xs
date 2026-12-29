@@ -13,16 +13,16 @@ import (
 )
 
 type stubSource struct {
-	name     string
-	items    []Item
-	listErr  error
-	openBody string
-	openErr  error
-	cwds     []string
-	unplaced bool
-	cwdsErr  error
-	sessions []core.Session
-	parseErr error
+	name      string
+	items     []Item
+	listErr   error
+	openBody  string
+	openErr   error
+	cwds      []string
+	placement Placement
+	cwdsErr   error
+	sessions  []core.Session
+	parseErr  error
 }
 
 func (s *stubSource) Name() string                         { return s.name }
@@ -33,8 +33,8 @@ func (s *stubSource) Open(context.Context, Item, File) (io.ReadCloser, error) {
 	}
 	return io.NopCloser(bytes.NewBufferString(s.openBody)), nil
 }
-func (s *stubSource) Cwds(context.Context, Item, Opener) ([]string, bool, error) {
-	return s.cwds, s.unplaced, s.cwdsErr
+func (s *stubSource) Cwds(context.Context, Item, Opener) ([]string, Placement, error) {
+	return s.cwds, s.placement, s.cwdsErr
 }
 func (s *stubSource) Parse(context.Context, Item, Opener) ([]core.Session, error) {
 	return s.sessions, s.parseErr
@@ -74,12 +74,12 @@ func TestWithMovedDelegatesAndExpands(t *testing.T) {
 		{Seq: 1, Time: now, Role: core.RoleUser, Cwd: "/a", Text: "hello"},
 	}
 	st := &stubSource{
-		name:     "claude",
-		items:    []Item{it},
-		openBody: "payload",
-		cwds:     []string{"/a", "/b", "/other"},
-		unplaced: true,
-		cwdsErr:  partialErr,
+		name:      "claude",
+		items:     []Item{it},
+		openBody:  "payload",
+		cwds:      []string{"/a", "/b", "/other"},
+		placement: Unplaced,
+		cwdsErr:   partialErr,
 		sessions: []core.Session{
 			{
 				ID:    it.ID,
@@ -122,13 +122,17 @@ func TestWithMovedDelegatesAndExpands(t *testing.T) {
 		t.Errorf("Open() body = %q, err = %v", body, err)
 	}
 
-	cwds, unplaced, err := wrapped.Cwds(ctx, it, nil)
+	cwds, placement, err := wrapped.Cwds(ctx, it, nil)
 	wantCwds := []string{"/a", "/b", "/other", "/c"}
 	if !reflect.DeepEqual(cwds, wantCwds) {
 		t.Errorf("Cwds() = %v, want %v", cwds, wantCwds)
 	}
-	if !unplaced || !errors.Is(err, partialErr) {
-		t.Errorf("Cwds() unplaced=%v err=%v, want true, %v", unplaced, err, partialErr)
+	if placement != Unplaced || !errors.Is(err, partialErr) {
+		t.Errorf("Cwds() placement=%v err=%v, want Unplaced, %v", placement, err, partialErr)
+	}
+	st.placement = MainGone
+	if gotCwds, gotPlacement, gotErr := wrapped.Cwds(ctx, it, nil); !reflect.DeepEqual(gotCwds, wantCwds) || gotPlacement != MainGone || !errors.Is(gotErr, partialErr) {
+		t.Errorf("Cwds(MainGone) = (%v, %v, %v), want (%v, MainGone, %v)", gotCwds, gotPlacement, gotErr, wantCwds, partialErr)
 	}
 
 	sessions, err := wrapped.Parse(ctx, it, nil)

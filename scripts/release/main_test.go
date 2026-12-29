@@ -609,8 +609,7 @@ func TestArchiveMetadataAndBinary(t *testing.T) {
 		{name: "docs/install-archive.md", mode: 0o644},
 		{name: "docs/settings.md", mode: 0o644},
 		{name: "docs/privacy.md", mode: 0o644},
-		{name: "docs/secrets.md", mode: 0o644},
-		{name: "docs/worker-format.md", mode: 0o644},
+		{name: "docs/session-format.md", mode: 0o644},
 		{name: "docs/xs.gif", mode: 0o644},
 		{name: "LICENSE", mode: 0o644},
 		{name: "NOTICE", mode: 0o644},
@@ -2131,8 +2130,7 @@ func TestMacDocsPages(t *testing.T) {
 	readme := readPage("README.md")
 	for _, want := range []string{
 		"For Linux, and for Macs with Apple silicon.",
-		"[Porting it to another system](CONTRIBUTING.md#porting-it-to-another-system)",
-		"brew install cy130rg/tap/xs && xs setup",
+		"brew install cy130rg/tap/xs\n",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("README.md missing %q", want)
@@ -2313,9 +2311,8 @@ func TestInstallPagesSplit(t *testing.T) {
 	wantHeadings := []string{
 		"## Homebrew",
 		"## Debian and Ubuntu",
-		"## Set it up, and tell your AI",
+		"## Set it up",
 		"## Remove",
-		"## Other ways",
 	}
 	if !slices.Equal(installHeadings, wantHeadings) {
 		t.Fatalf("docs/install.md headings = %q, want %q", installHeadings, wantHeadings)
@@ -2335,7 +2332,7 @@ func TestInstallPagesSplit(t *testing.T) {
 		t.Fatalf("first command in docs/install.md = %q, want %q", firstLines, "brew install cy130rg/tap/xs")
 	}
 
-	const debCurlLine = "curl -fLO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs_ARCH.deb"
+	const debCurlLine = "curl -fLO https://github.com/Cy130rg/xs/releases/latest/download/xs_amd64.deb"
 	restrictedRe := regexp.MustCompile(`\b(curl|ssh-keygen|tar)\b`)
 	for i, line := range strings.Split(install, "\n") {
 		if restrictedRe.MatchString(line) && strings.TrimSpace(line) != debCurlLine {
@@ -2343,10 +2340,17 @@ func TestInstallPagesSplit(t *testing.T) {
 		}
 	}
 
-	otherWays := section(install, "## Other ways")
+	choices, _, _ := strings.Cut(install, "\n## ")
 	for _, want := range []string{"(install-archive.md)", "(install-archive.md#build-it-from-the-source)"} {
-		if !strings.Contains(otherWays, want) {
-			t.Errorf("docs/install.md ## Other ways missing %q", want)
+		if !strings.Contains(choices, want) {
+			t.Errorf("docs/install.md doesn't offer %q at the top", want)
+		}
+	}
+	// Private folders come before the first collect, on every page that leads to it.
+	for name, page := range map[string]string{"README.md": readme, "docs/guide.md": section(guide, "## The first ten minutes")} {
+		leave, setup := strings.Index(page, "xs leave-out "), strings.Index(page, "xs setup")
+		if leave < 0 || setup < leave {
+			t.Errorf("%s must show xs leave-out before xs setup", name)
 		}
 	}
 
@@ -2356,7 +2360,7 @@ func TestInstallPagesSplit(t *testing.T) {
 		"brew install cy130rg/tap/xs",
 		"xs setup",
 		debCurlLine,
-		"sudo apt install ./xs_ARCH.deb",
+		"sudo apt install ./xs_amd64.deb",
 		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs-signers",
 		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs-vX.Y.Z-linux-ARCH.tar.gz",
 		"curl -LO https://github.com/Cy130rg/xs/releases/download/vX.Y.Z/xs-vX.Y.Z-darwin-arm64.tar.gz",
@@ -2370,7 +2374,6 @@ func TestInstallPagesSplit(t *testing.T) {
 		"sh xs-vX.Y.Z/install.sh",
 		"~/.local/bin/xs version",
 		`export PATH="$HOME/.local/bin:$PATH"`,
-		"xs leave-out FOLDER",
 		"ls ~/.local/lib/xs",
 		"sh ~/.local/lib/xs/current/install.sh --use vX.Y.Z",
 		"systemctl --user disable --now xs-collect.timer",

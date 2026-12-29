@@ -262,32 +262,32 @@ func (s *Source) Open(ctx context.Context, it source.Item, f source.File) (io.Re
 	}
 }
 
-// Cwds returns every folder recorded in ID/session.json via open. unplaced is
-// true when session.json is missing, invalid, has null/empty folders, or holds
-// any non-absolute, NUL-containing, or redacted path.
-func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, bool, error) {
+// Cwds returns every folder recorded in ID/session.json via open. Placement is
+// source.Unplaced when session.json is missing, invalid, has null/empty folders,
+// or holds any non-absolute, NUL-containing, or redacted path.
+func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, source.Placement, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, true, fmt.Errorf("agy cwds %s: %w", it.ID, err)
+		return nil, source.Unplaced, fmt.Errorf("agy cwds %s: %w", it.ID, err)
 	}
 	if open == nil {
-		return nil, true, fmt.Errorf("agy cwds %s: nil opener", it.ID)
+		return nil, source.Unplaced, fmt.Errorf("agy cwds %s: nil opener", it.ID)
 	}
 	metaFile := findItemFile(it, sessionMetaFile)
 	if metaFile == nil {
-		return nil, true, nil
+		return nil, source.Unplaced, nil
 	}
 	meta, valid, err := readSessionMeta(ctx, open, *metaFile)
 	if err != nil {
-		return nil, true, fmt.Errorf("agy cwds %s/%s: %w", it.ID, metaFile.Rel, err)
+		return nil, source.Unplaced, fmt.Errorf("agy cwds %s/%s: %w", it.ID, metaFile.Rel, err)
 	}
 	if !valid {
-		return nil, true, nil
+		return nil, source.Unplaced, nil
 	}
 	cwds, unplaced := validateMetaFolders(meta.Folders)
 	if unplaced {
-		return nil, true, nil
+		return nil, source.Unplaced, nil
 	}
-	return cwds, false, nil
+	return cwds, source.Placed, nil
 }
 
 func (s *Source) splitItemRel(rel string) (id, base string, ok bool) {

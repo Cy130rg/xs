@@ -93,10 +93,12 @@ func (r *run) rewrite(ctx context.Context, it source.Item) error {
 	id := it.ID
 	// Judge before the copy changes: a folder name that is scrubbed no longer fits the leave-out list.
 	if si := r.sourceOf(id); si >= 0 {
-		cwds, unplaced, err := r.sources[si].Cwds(ctx, it, raw.Open(r.cfg.DataDir, id))
-		unplaced = unplaced && err == nil // a file that can't be read isn't scrubbed; judge by the others, which are
-		if len(cwds) > 0 && r.placement(cwds, unplaced).Unplaced {
-			out, err := leaveout.Judge(ctx, r.cfg.DataDir, cwds, unplaced, leaveout.Markers(r.cfg.LeaveOutMarkers))
+		cwds, placement, err := r.sources[si].Cwds(ctx, it, raw.Open(r.cfg.DataDir, id))
+		if err != nil {
+			placement = source.Placed // a file that can't be read isn't scrubbed; judge by the others, which are
+		}
+		if len(cwds) > 0 && r.placement(cwds, placement == source.Unplaced).Unplaced {
+			out, err := leaveout.Judge(ctx, r.cfg.DataDir, cwds, placement, leaveout.Markers(r.cfg.LeaveOutMarkers))
 			if err == nil && out {
 				err = raw.Note(ctx, r.held, r.cfg.DataDir, id, &raw.Placement{Unplaced: true})
 			}

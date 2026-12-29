@@ -28,7 +28,7 @@ func setupRecentEnv(t *testing.T) (dataDir, alphaRoom, emptyRoom, secretRoom str
 	mkDir := func(name string) string {
 		t.Helper()
 		p := filepath.Join(base, name)
-		if err := os.MkdirAll(p, 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(p, ".git"), 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", p, err)
 		}
 		r, err := rooms.Resolve(p, nil)
@@ -335,19 +335,19 @@ func TestRecentKindAndShowFlagRejection(t *testing.T) {
 		}
 	}
 
-	// recent -h names -kind and its three values, and does not list search-only flags.
-	code, _, helpErr := runRecent(ctx, "-h")
-	if code != ExitOK {
-		t.Fatalf("recent -h exit = %d, want 0", code)
+	// recent -h names --kind and its three values on stdout, and does not list search-only flags.
+	code, helpOut, helpErr := runRecent(ctx, "-h")
+	if code != ExitOK || helpErr != "" {
+		t.Fatalf("recent -h exit = %d, stderr = %q, want 0 and empty stderr", code, helpErr)
 	}
-	for _, want := range []string{"-kind", "conversation", "job", "subagent"} {
-		if !strings.Contains(helpErr, want) {
-			t.Errorf("recent -h missing %q:\n%s", want, helpErr)
+	for _, want := range []string{"--kind", "conversation", "job", "subagent"} {
+		if !strings.Contains(helpOut, want) {
+			t.Errorf("recent -h missing %q:\n%s", want, helpOut)
 		}
 	}
-	for _, bad := range []string{"-role", "-tool", "-session"} {
-		if strings.Contains(helpErr, bad) {
-			t.Errorf("recent -h unexpectedly lists %q:\n%s", bad, helpErr)
+	for _, bad := range []string{"--role", "--tool", "--session"} {
+		if strings.Contains(helpOut, bad) {
+			t.Errorf("recent -h unexpectedly lists %q:\n%s", bad, helpOut)
 		}
 	}
 

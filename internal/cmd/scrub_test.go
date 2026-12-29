@@ -424,7 +424,7 @@ func TestScrubFailures(t *testing.T) {
 func TestScrubUsageErrors(t *testing.T) {
 	home := testkit.Env(t)
 	writeRawSettings(t, home, "{}")
-	for _, args := range [][]string{{"extra"}, {"--json"}, {"-h"}, {"--"}} {
+	for _, args := range [][]string{{"extra"}, {"--json"}, {"--"}} {
 		var out, errBuf bytes.Buffer
 		code := Scrub(context.Background(), IO{In: strings.NewReader("x"), Out: &out, Err: &errBuf}, args)
 		if code != ExitUsage {
@@ -433,7 +433,17 @@ func TestScrubUsageErrors(t *testing.T) {
 		if out.Len() != 0 {
 			t.Errorf("Scrub(%v) stdout = %q, want empty", args, out.String())
 		}
+		if errBuf.String() != "Usage: xs scrub\n" {
+			t.Errorf("Scrub(%v) stderr = %q, want %q", args, errBuf.String(), "Usage: xs scrub\n")
+		}
 		assertSingleLineErr(t, errBuf.String())
+	}
+	var out, errBuf bytes.Buffer
+	if code := Scrub(context.Background(), IO{In: strings.NewReader("x"), Out: &out, Err: &errBuf}, []string{"-h"}); code != ExitOK {
+		t.Errorf("Scrub([-h]) code = %d, want %d", code, ExitOK)
+	}
+	if out.Len() == 0 || errBuf.Len() != 0 {
+		t.Errorf("Scrub([-h]) out=%q err=%q, want non-empty stdout and empty stderr", out.String(), errBuf.String())
 	}
 }
 

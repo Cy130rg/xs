@@ -146,7 +146,7 @@ func seedBasicClaude(t *testing.T, dataDir, projRoot, dir, sid, word string) (co
 
 type hookSource struct {
 	name    string
-	cwdsFn  func(context.Context, source.Item, source.Opener) ([]string, bool, error)
+	cwdsFn  func(context.Context, source.Item, source.Opener) ([]string, source.Placement, error)
 	parseFn func(context.Context, source.Item, source.Opener) ([]core.Session, error)
 }
 
@@ -155,7 +155,7 @@ func (h *hookSource) List(context.Context) ([]source.Item, error) { return nil, 
 func (h *hookSource) Open(context.Context, source.Item, source.File) (io.ReadCloser, error) {
 	return nil, errors.New("unused")
 }
-func (h *hookSource) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, bool, error) {
+func (h *hookSource) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, source.Placement, error) {
 	return h.cwdsFn(ctx, it, open)
 }
 func (h *hookSource) Parse(ctx context.Context, it source.Item, open source.Opener) ([]core.Session, error) {
@@ -192,8 +192,8 @@ func (r rawTestSrc) Open(_ context.Context, _ source.Item, f source.File) (io.Re
 	}
 	return io.NopCloser(bytes.NewReader(b)), nil
 }
-func (r rawTestSrc) Cwds(context.Context, source.Item, source.Opener) ([]string, bool, error) {
-	return nil, true, nil
+func (r rawTestSrc) Cwds(context.Context, source.Item, source.Opener) ([]string, source.Placement, error) {
+	return nil, source.Unplaced, nil
 }
 func (r rawTestSrc) Parse(context.Context, source.Item, source.Opener) ([]core.Session, error) {
 	return nil, nil
@@ -281,7 +281,7 @@ func TestRunRealStoreAndIdempotent(t *testing.T) {
 		{"gonewordfour", roomBeta, false},
 		{"workerwordfive", "workerroom", true},
 	} {
-		res, err := search.Find(ctx, db, dataDir, tc.word, search.Filter{AllRooms: true, Workers: tc.worker}, 5, leaveout.Markers(nil))
+		res, err := search.Find(ctx, db, dataDir, tc.word, (search.Filter{AllRooms: true, Workers: tc.worker}).WithSources([]config.Source{{Name: "claude"}, {Name: "gone"}, {Name: "work", Worker: true, Hidden: true}}), 5, leaveout.Markers(nil))
 		if err != nil || len(res.Hits) != 1 {
 			t.Errorf("Find(%q, worker=%v) = %d hits, err=%v; want 1", tc.word, tc.worker, len(res.Hits), err)
 			continue
@@ -542,7 +542,7 @@ func TestRunMarkedFailureFailsClosed(t *testing.T) {
 	if err := db.SQL().QueryRow(`SELECT count(*) FROM sessions WHERE id = 'claude:markfail-1'`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("markfail-1 row count = %d (err=%v), want 0", n, err)
 	}
-	if r, err := search.Find(ctx, db, dataDir, "goodkeptword", search.Filter{AllRooms: true}, 5, leaveout.Markers(nil)); err != nil || len(r.Hits) != 1 {
+	if r, err := search.Find(ctx, db, dataDir, "goodkeptword", (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 5, leaveout.Markers(nil)); err != nil || len(r.Hits) != 1 {
 		t.Fatalf("goodkeptword hits = %d (err=%v), want 1", len(r.Hits), err)
 	}
 }
@@ -607,7 +607,7 @@ func TestRunForgottenAndFourLeftOutCases(t *testing.T) {
 			t.Fatalf("%s OpenRead: %v", label, err)
 		}
 		defer func() { _ = db.Close() }()
-		rec, err := search.Recent(ctx, db, dataDir, search.Filter{AllRooms: true}, 20, leaveout.Markers(nil))
+		rec, err := search.Recent(ctx, db, dataDir, (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 20, leaveout.Markers(nil))
 		if err != nil {
 			t.Fatalf("%s Recent: %v", label, err)
 		}
@@ -722,7 +722,7 @@ func TestRunStopAtEveryStep(t *testing.T) {
 			if err != nil {
 				t.Fatalf("OpenRead after stop %q: %v", stopAt, err)
 			}
-			res, err := search.Find(ctx, db, dataDir, "beaconsharedword", search.Filter{AllRooms: true}, 5, leaveout.Markers(nil))
+			res, err := search.Find(ctx, db, dataDir, "beaconsharedword", (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 5, leaveout.Markers(nil))
 			_ = db.Close()
 			if err != nil || len(res.Hits) == 0 {
 				t.Fatalf("beaconsharedword not found after stop %q: hits=%d err=%v", stopAt, len(res.Hits), err)
@@ -736,7 +736,7 @@ func TestRunStopAtEveryStep(t *testing.T) {
 			}
 			defer func() { _ = db.Close() }()
 			for _, w := range []string{"freshone", "freshtwo"} {
-				if r, err := search.Find(ctx, db, dataDir, w, search.Filter{AllRooms: true}, 5, leaveout.Markers(nil)); err != nil || len(r.Hits) != 1 {
+				if r, err := search.Find(ctx, db, dataDir, w, (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 5, leaveout.Markers(nil)); err != nil || len(r.Hits) != 1 {
 					t.Errorf("Find(%q) after recovery: hits=%d err=%v", w, len(r.Hits), err)
 				}
 			}
@@ -840,7 +840,7 @@ func TestRunOldIndexStates(t *testing.T) {
 				t.Fatalf("OpenRead: %v", err)
 			}
 			defer func() { _ = db.Close() }()
-			if r, err := search.Find(ctx, db, dataDir, "rebuiltstateword", search.Filter{AllRooms: true}, 5, leaveout.Markers(nil)); err != nil || len(r.Hits) != 1 {
+			if r, err := search.Find(ctx, db, dataDir, "rebuiltstateword", (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 5, leaveout.Markers(nil)); err != nil || len(r.Hits) != 1 {
 				t.Fatalf("Find = %d hits, err=%v", len(r.Hits), err)
 			}
 			var integrity string
@@ -884,8 +884,8 @@ func TestRunSkippedErrorNoPathLeak(t *testing.T) {
 	writeFakeRaw(t, held, dataDir, "custom", "pf-1", "secretdir/leak.jsonl", []byte("x\n"))
 	customSrc := &hookSource{
 		name: "custom",
-		cwdsFn: func(context.Context, source.Item, source.Opener) ([]string, bool, error) {
-			return []string{workDir}, false, nil
+		cwdsFn: func(context.Context, source.Item, source.Opener) ([]string, source.Placement, error) {
+			return []string{workDir}, source.Placed, nil
 		},
 		parseFn: func(context.Context, source.Item, source.Opener) ([]core.Session, error) {
 			return nil, errors.New("cannot read /private/topsecret-dir/leakfile.jsonl")
@@ -927,7 +927,7 @@ func TestRunSkippedErrorNoPathLeak(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	if r, err := search.Find(ctx, db, dataDir, "goodreadableword", search.Filter{AllRooms: true}, 5, leaveout.Markers(nil)); err != nil || len(r.Hits) != 1 {
+	if r, err := search.Find(ctx, db, dataDir, "goodreadableword", (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 5, leaveout.Markers(nil)); err != nil || len(r.Hits) != 1 {
 		t.Errorf("good session missing: hits=%d err=%v", len(r.Hits), err)
 	}
 }
@@ -1005,8 +1005,8 @@ func TestRunFatalCasesLeaveOldIndexUntouched(t *testing.T) {
 				writeFakeRaw(t, held, dataDir, "bad", "b1", "p/b1.jsonl", []byte("x\n"))
 				badSrc := &hookSource{
 					name: "bad",
-					cwdsFn: func(context.Context, source.Item, source.Opener) ([]string, bool, error) {
-						return []string{workDir}, false, nil
+					cwdsFn: func(context.Context, source.Item, source.Opener) ([]string, source.Placement, error) {
+						return []string{workDir}, source.Placed, nil
 					},
 					parseFn: func(context.Context, source.Item, source.Opener) ([]core.Session, error) {
 						return []core.Session{{ID: core.SessionID{Source: "bad", Native: "b1"}, Kind: "bogus"}}, nil
@@ -1083,7 +1083,7 @@ func TestRunLeftOutNoteAndUndo(t *testing.T) {
 			t.Fatalf("%s OpenRead: %v", label, err)
 		}
 		defer func() { _ = db.Close() }()
-		rec, err := search.Recent(ctx, db, dataDir, search.Filter{AllRooms: true}, 10, leaveout.Markers(nil))
+		rec, err := search.Recent(ctx, db, dataDir, (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 10, leaveout.Markers(nil))
 		if err != nil {
 			t.Fatalf("%s Recent: %v", label, err)
 		}
@@ -1153,7 +1153,7 @@ func TestRunLeftOutNoteAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	rec, err := search.Recent(ctx, db, dataDir, search.Filter{AllRooms: true}, 10, leaveout.Markers(nil))
+	rec, err := search.Recent(ctx, db, dataDir, (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 10, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1165,7 +1165,7 @@ func TestRunLeftOutNoteAndUndo(t *testing.T) {
 	if !reflect.DeepEqual(gotIDs, []string{"noted-dir", "plain-kept"}) {
 		t.Fatalf("Recent after undo = %v, want [noted-dir plain-kept]", gotIDs)
 	}
-	res, err := search.Find(ctx, db, dataDir, "alphaoneword", search.Filter{AllRooms: true}, 5, leaveout.Markers(nil))
+	res, err := search.Find(ctx, db, dataDir, "alphaoneword", (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 5, leaveout.Markers(nil))
 	if err != nil || len(res.Hits) != 1 || res.Hits[0].Session.ID != notedDirID {
 		t.Fatalf("Find(alphaoneword) after undo = %+v (err=%v)", res.Hits, err)
 	}
@@ -1225,7 +1225,7 @@ func TestRunOlderIndexWithLeftOutNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	rec, err := search.Recent(ctx, db, dataDir, search.Filter{AllRooms: true}, 10, leaveout.Markers(nil))
+	rec, err := search.Recent(ctx, db, dataDir, (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 10, leaveout.Markers(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1358,8 +1358,8 @@ func TestItemLeftOutRemovesSessionAndSubagentTurns(t *testing.T) {
 			}
 			defer func() { _ = db.Close() }()
 
-			if leftOut, err := Item(ctx, held, cfg, nil, db, src, it); err != nil || leftOut {
-				t.Fatalf("Item initial: leftOut=%v err=%v", leftOut, err)
+			if outcome, err := Item(ctx, held, cfg, nil, db, src, it); err != nil || outcome != ItemIndexed {
+				t.Fatalf("Item initial: outcome=%v err=%v", outcome, err)
 			}
 			var initTurns int
 			if err := db.SQL().QueryRow(`SELECT count(*) FROM turns`).Scan(&initTurns); err != nil || initTurns != 2 {
@@ -1378,8 +1378,8 @@ func TestItemLeftOutRemovesSessionAndSubagentTurns(t *testing.T) {
 			if err := raw.Note(ctx, held, dataDir, it.ID, note); err != nil {
 				t.Fatal(err)
 			}
-			if leftOut, err := Item(ctx, held, cfg, nil, db, src, it); err != nil || !leftOut {
-				t.Fatalf("Item after note: leftOut=%v err=%v, want true, nil", leftOut, err)
+			if outcome, err := Item(ctx, held, cfg, nil, db, src, it); err != nil || outcome != ItemLeftOut {
+				t.Fatalf("Item after note: outcome=%v err=%v, want ItemLeftOut, nil", outcome, err)
 			}
 
 			var turns, subs, sess int
@@ -1420,7 +1420,7 @@ func TestItemLeftOutRemovesSessionAndSubagentTurns(t *testing.T) {
 				}
 			}
 			for _, w := range []string{"mainsecretword", "subsecretword"} {
-				if res, err := search.Find(ctx, db, dataDir, w, search.Filter{AllRooms: true}, 5, leaveout.Markers(nil)); err != nil || len(res.Hits) != 0 {
+				if res, err := search.Find(ctx, db, dataDir, w, (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 5, leaveout.Markers(nil)); err != nil || len(res.Hits) != 0 {
 					t.Fatalf("Find(%q) = %d hits (err=%v), want 0", w, len(res.Hits), err)
 				}
 			}
@@ -1446,8 +1446,8 @@ func TestItemValidationAndErrorClassification(t *testing.T) {
 	cfg := config.Config{DataDir: dataDir}
 	okSrc := &hookSource{
 		name: "custom",
-		cwdsFn: func(context.Context, source.Item, source.Opener) ([]string, bool, error) {
-			return []string{workDir}, false, nil
+		cwdsFn: func(context.Context, source.Item, source.Opener) ([]string, source.Placement, error) {
+			return []string{workDir}, source.Placed, nil
 		},
 		parseFn: func(context.Context, source.Item, source.Opener) ([]core.Session, error) { return nil, nil },
 	}
@@ -1458,34 +1458,34 @@ func TestItemValidationAndErrorClassification(t *testing.T) {
 	cancel()
 	for _, tc := range []struct {
 		name string
-		run  func() (bool, error)
+		run  func() (ItemOutcome, error)
 	}{
-		{"nil_lock", func() (bool, error) { return Item(ctx, nil, cfg, nil, db, okSrc, it) }},
-		{"canceled", func() (bool, error) { return Item(canceled, held, cfg, nil, db, okSrc, it) }},
-		{"empty_dir", func() (bool, error) { return Item(ctx, held, config.Config{}, nil, db, okSrc, it) }},
-		{"nil_db", func() (bool, error) { return Item(ctx, held, cfg, nil, nil, okSrc, it) }},
-		{"closed_db", func() (bool, error) { return Item(ctx, held, cfg, nil, &index.DB{}, okSrc, it) }},
-		{"nil_src", func() (bool, error) { return Item(ctx, held, cfg, nil, db, nil, it) }},
-		{"invalid_id", func() (bool, error) { return Item(ctx, held, cfg, nil, db, okSrc, source.Item{}) }},
+		{"nil_lock", func() (ItemOutcome, error) { return Item(ctx, nil, cfg, nil, db, okSrc, it) }},
+		{"canceled", func() (ItemOutcome, error) { return Item(canceled, held, cfg, nil, db, okSrc, it) }},
+		{"empty_dir", func() (ItemOutcome, error) { return Item(ctx, held, config.Config{}, nil, db, okSrc, it) }},
+		{"nil_db", func() (ItemOutcome, error) { return Item(ctx, held, cfg, nil, nil, okSrc, it) }},
+		{"closed_db", func() (ItemOutcome, error) { return Item(ctx, held, cfg, nil, &index.DB{}, okSrc, it) }},
+		{"nil_src", func() (ItemOutcome, error) { return Item(ctx, held, cfg, nil, db, nil, it) }},
+		{"invalid_id", func() (ItemOutcome, error) { return Item(ctx, held, cfg, nil, db, okSrc, source.Item{}) }},
 	} {
-		leftOut, err := tc.run()
+		outcome, err := tc.run()
 		if err == nil {
 			t.Errorf("%s: expected error, got nil", tc.name)
-		} else if leftOut || errors.Is(err, errFolders) || errors.Is(err, errSessions) {
-			t.Errorf("%s: unexpected leftOut=%v or sentinel in %v", tc.name, leftOut, err)
+		} else if outcome != ItemIndexed || errors.Is(err, errFolders) || errors.Is(err, errSessions) {
+			t.Errorf("%s: unexpected outcome=%v or sentinel in %v", tc.name, outcome, err)
 		}
 	}
 
 	// Folder read failure -> errFolders (not errSessions).
 	cwdsFail := &hookSource{
 		name: "custom",
-		cwdsFn: func(context.Context, source.Item, source.Opener) ([]string, bool, error) {
-			return nil, true, errors.New("boom")
+		cwdsFn: func(context.Context, source.Item, source.Opener) ([]string, source.Placement, error) {
+			return nil, source.Unplaced, errors.New("boom")
 		},
 		parseFn: okSrc.parseFn,
 	}
-	if leftOut, err := Item(ctx, held, cfg, nil, db, cwdsFail, it); leftOut || !errors.Is(err, errFolders) || errors.Is(err, errSessions) {
-		t.Errorf("cwds fail = (%v, %v), want false, errFolders only", leftOut, err)
+	if outcome, err := Item(ctx, held, cfg, nil, db, cwdsFail, it); outcome != ItemIndexed || !errors.Is(err, errFolders) || errors.Is(err, errSessions) {
+		t.Errorf("cwds fail = (%v, %v), want ItemIndexed, errFolders only", outcome, err)
 	}
 
 	// Sessions parse failure -> errSessions (not errFolders).
@@ -1496,8 +1496,8 @@ func TestItemValidationAndErrorClassification(t *testing.T) {
 			return nil, errors.New("parse boom")
 		},
 	}
-	if leftOut, err := Item(ctx, held, cfg, nil, db, parseFail, it); leftOut || !errors.Is(err, errSessions) || errors.Is(err, errFolders) {
-		t.Errorf("parse fail = (%v, %v), want false, errSessions only", leftOut, err)
+	if outcome, err := Item(ctx, held, cfg, nil, db, parseFail, it); outcome != ItemIndexed || !errors.Is(err, errSessions) || errors.Is(err, errFolders) {
+		t.Errorf("parse fail = (%v, %v), want ItemIndexed, errSessions only", outcome, err)
 	}
 
 	// Damaged state file -> errFolders (fails closed).
@@ -1520,8 +1520,8 @@ func TestItemValidationAndErrorClassification(t *testing.T) {
 			writeFile(t, filepath.Join(badDir, "state", e.Name()), "{bad")
 		}
 	}
-	if leftOut, err := Item(ctx, badHeld, config.Config{DataDir: badDir}, nil, badDB, okSrc, badIt); leftOut || !errors.Is(err, errFolders) || errors.Is(err, errSessions) {
-		t.Errorf("bad state = (%v, %v), want false, errFolders only", leftOut, err)
+	if outcome, err := Item(ctx, badHeld, config.Config{DataDir: badDir}, nil, badDB, okSrc, badIt); outcome != ItemIndexed || !errors.Is(err, errFolders) || errors.Is(err, errSessions) {
+		t.Errorf("bad state = (%v, %v), want ItemIndexed, errFolders only", outcome, err)
 	}
 
 	// leaveout.Marked failure via note with unreadable dir -> errFolders.
@@ -1537,8 +1537,8 @@ func TestItemValidationAndErrorClassification(t *testing.T) {
 	if err := raw.Note(ctx, held, dataDir, markedIt.ID, &raw.Placement{Cwds: []string{lockedDir}}); err != nil {
 		t.Fatal(err)
 	}
-	if leftOut, err := Item(ctx, held, cfg, nil, db, okSrc, markedIt); leftOut || !errors.Is(err, errFolders) || errors.Is(err, errSessions) {
-		t.Errorf("marked fail = (%v, %v), want false, errFolders only", leftOut, err)
+	if outcome, err := Item(ctx, held, cfg, nil, db, okSrc, markedIt); outcome != ItemIndexed || !errors.Is(err, errFolders) || errors.Is(err, errSessions) {
+		t.Errorf("marked fail = (%v, %v), want ItemIndexed, errFolders only", outcome, err)
 	}
 
 	// Note naming a .xs-leave-out folder records it in left-out.json; secret in cwd omits row after RemoveSession.
@@ -1559,8 +1559,8 @@ func TestItemValidationAndErrorClassification(t *testing.T) {
 	if err := raw.Note(ctx, held, dataDir, nsIt.ID, &raw.Placement{Cwds: []string{noscanSecret}}); err != nil {
 		t.Fatal(err)
 	}
-	if leftOut, err := Item(ctx, held, cfg, []string{secretKey}, db, okSrc, nsIt); err != nil || !leftOut {
-		t.Fatalf("Item noscan secret: leftOut=%v err=%v, want true, nil", leftOut, err)
+	if outcome, err := Item(ctx, held, cfg, []string{secretKey}, db, okSrc, nsIt); err != nil || outcome != ItemLeftOut {
+		t.Fatalf("Item noscan secret: outcome=%v err=%v, want ItemLeftOut, nil", outcome, err)
 	}
 	list, err := leaveout.List(ctx, dataDir)
 	if err != nil || !slices.Contains(list, noscanDir) {
@@ -1591,15 +1591,15 @@ func TestItemLeftOutReturn(t *testing.T) {
 	emptyIt := writeFakeRaw(t, held, dataDir, "custom", "empty", "p/empty.jsonl", []byte("x\n"))
 	emptySrc := &hookSource{
 		name: "custom",
-		cwdsFn: func(context.Context, source.Item, source.Opener) ([]string, bool, error) {
-			return []string{workDir}, false, nil
+		cwdsFn: func(context.Context, source.Item, source.Opener) ([]string, source.Placement, error) {
+			return []string{workDir}, source.Placed, nil
 		},
 		parseFn: func(context.Context, source.Item, source.Opener) ([]core.Session, error) {
 			return []core.Session{{ID: emptyIt.ID, Kind: core.KindConversation, Cwd: workDir, Cwds: []string{workDir}}}, nil
 		},
 	}
-	if leftOut, err := Item(ctx, held, cfg, nil, db, emptySrc, emptyIt); err != nil || leftOut {
-		t.Fatalf("Item(empty) = (%v, %v), want (false, nil)", leftOut, err)
+	if outcome, err := Item(ctx, held, cfg, nil, db, emptySrc, emptyIt); err != nil || outcome != ItemIndexed {
+		t.Fatalf("Item(empty) = (%v, %v), want (ItemIndexed, nil)", outcome, err)
 	}
 
 	turnIt := writeFakeRaw(t, held, dataDir, "custom", "with-turn", "p/with-turn.jsonl", []byte("x\n"))
@@ -1613,8 +1613,8 @@ func TestItemLeftOutReturn(t *testing.T) {
 			}}, nil
 		},
 	}
-	if leftOut, err := Item(ctx, held, cfg, nil, db, turnSrc, turnIt); err != nil || leftOut {
-		t.Fatalf("Item(with turns) = (%v, %v), want (false, nil)", leftOut, err)
+	if outcome, err := Item(ctx, held, cfg, nil, db, turnSrc, turnIt); err != nil || outcome != ItemIndexed {
+		t.Fatalf("Item(with turns) = (%v, %v), want (ItemIndexed, nil)", outcome, err)
 	}
 
 	// Left out via left-out.json while state file has LeftOut == nil.
@@ -1624,8 +1624,90 @@ func TestItemLeftOutReturn(t *testing.T) {
 	if st, err := raw.LoadState(ctx, dataDir, turnIt.ID); err != nil || st.LeftOut != nil {
 		t.Fatalf("LoadState = %+v (err=%v), want LeftOut == nil", st.LeftOut, err)
 	}
-	if leftOut, err := Item(ctx, held, cfg, nil, db, turnSrc, turnIt); err != nil || !leftOut {
-		t.Fatalf("Item(left out folder) = (%v, %v), want (true, nil)", leftOut, err)
+	if outcome, err := Item(ctx, held, cfg, nil, db, turnSrc, turnIt); err != nil || outcome != ItemLeftOut {
+		t.Fatalf("Item(left out folder) = (%v, %v), want (ItemLeftOut, nil)", outcome, err)
+	}
+}
+
+func TestItemMainGone(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	projRoot := filepath.Join(root, "claude")
+	helperDir := filepath.Join(root, "helper")
+	otherDir := filepath.Join(root, "other")
+	for _, d := range []string{helperDir, otherDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(projRoot, "-proj", "s1", "subagents", "agent-a.jsonl"),
+		claudeLine("user", "s1", "2026-04-01T10:00:00Z", helperDir, "user", "orphanhelperword"))
+	src := claude.New("claude", projRoot, false)
+	held := takeLock(t, dataDir)
+	items := copyAll(t, held, dataDir, src)
+	if len(items) != 1 {
+		t.Fatalf("copyAll len = %d, want 1", len(items))
+	}
+	it := items[0]
+	cfg := config.Config{DataDir: dataDir, Sources: []config.Source{{Name: "claude", Kind: "claude", Path: projRoot}}}
+	db, err := index.Open(ctx, filepath.Join(dataDir, index.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	// Empty list: indexed.
+	if outcome, err := Item(ctx, held, cfg, nil, db, src, it); err != nil || outcome != ItemIndexed {
+		t.Fatalf("empty list Item = (%v, %v), want (ItemIndexed, nil)", outcome, err)
+	}
+	var sessCount int
+	if err := db.SQL().QueryRow(`SELECT count(*) FROM sessions`).Scan(&sessCount); err != nil || sessCount != 1 {
+		t.Fatalf("sessions after empty list = %d (err=%v), want 1", sessCount, err)
+	}
+
+	// Unrelated folder left out: ItemMainGoneLeftOut, NO placeholder row.
+	if err := leaveout.Add(ctx, held, dataDir, otherDir); err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := Item(ctx, held, cfg, nil, db, src, it); err != nil || outcome != ItemMainGoneLeftOut {
+		t.Fatalf("other left out Item = (%v, %v), want (ItemMainGoneLeftOut, nil)", outcome, err)
+	}
+	if err := db.SQL().QueryRow(`SELECT count(*) FROM sessions`).Scan(&sessCount); err != nil || sessCount != 0 {
+		t.Fatalf("sessions after main-gone left out = %d (err=%v), want 0 (no placeholder row)", sessCount, err)
+	}
+
+	// Helper's own folder also left out: ItemLeftOut (not ItemMainGoneLeftOut).
+	if err := leaveout.Add(ctx, held, dataDir, helperDir); err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := Item(ctx, held, cfg, nil, db, src, it); err != nil || outcome != ItemLeftOut {
+		t.Fatalf("helper left out Item = (%v, %v), want (ItemLeftOut, nil)", outcome, err)
+	}
+
+	// Undo both and attach a non-unplaced LeftOut note: recovers cleanly.
+	if err := leaveout.Undo(ctx, held, dataDir, helperDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := leaveout.Undo(ctx, held, dataDir, otherDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Note(ctx, held, dataDir, it.ID, &raw.Placement{Cwds: []string{helperDir}}); err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := Item(ctx, held, cfg, nil, db, src, it); err != nil || outcome != ItemIndexed {
+		t.Fatalf("after undo with note Item = (%v, %v), want (ItemIndexed, nil)", outcome, err)
+	}
+	if err := db.SQL().QueryRow(`SELECT count(*) FROM sessions`).Scan(&sessCount); err != nil || sessCount != 1 {
+		t.Fatalf("sessions after undo = %d (err=%v), want 1", sessCount, err)
+	}
+
+	// Unplaced note still keeps it out even when the list is empty.
+	if err := raw.Note(ctx, held, dataDir, it.ID, &raw.Placement{Unplaced: true}); err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := Item(ctx, held, cfg, nil, db, src, it); err != nil || outcome != ItemLeftOut {
+		t.Fatalf("unplaced note Item = (%v, %v), want (ItemLeftOut, nil)", outcome, err)
 	}
 }
 
@@ -1786,4 +1868,70 @@ func TestClean(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRebuildSessionFormatFolderResolution(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	base := t.TempDir()
+	repo := filepath.Join(base, "myrepo")
+	subDir := filepath.Join(repo, "sub")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wantRepo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drop := filepath.Join(base, "drop")
+	cases := []struct {
+		native   string
+		header   string
+		wantRoom string
+	}{
+		{"folder-only", `{"type":"session","version":1,"engine":"e","folder":"acme/f","cwd":"` + subDir + `"}`, "acme/f"},
+		{"project-only", `{"type":"session","version":1,"engine":"e","project":"acme/p","cwd":"` + subDir + `"}`, "acme/p"},
+		{"both", `{"type":"session","version":1,"engine":"e","folder":"acme/f","project":"acme/p","cwd":"` + subDir + `"}`, "acme/f"},
+		{"neither", `{"type":"session","version":1,"engine":"e","cwd":"` + subDir + `"}`, wantRepo},
+	}
+	for _, tc := range cases {
+		writeFile(t, filepath.Join(drop, tc.native+".jsonl"), tc.header+"\n"+`{"type":"turn","role":"user","text":"hi"}`+"\n")
+	}
+
+	src := worker.New("runs", drop, false)
+	items, err := src.List(ctx)
+	if err != nil || len(items) != len(cases) {
+		t.Fatalf("List: len=%d err=%v", len(items), err)
+	}
+	held, err := lock.Take(ctx, dataDir, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Release() }()
+	for _, it := range items {
+		if _, err := raw.Copy(ctx, held, dataDir, src, it, identityScrub); err != nil {
+			t.Fatalf("raw.Copy(%s): %v", it.ID, err)
+		}
+	}
+	cfg := config.Config{DataDir: dataDir, Sources: []config.Source{{Name: "runs", Kind: "session-format", Path: drop}}}
+	if err := Run(ctx, held, cfg, []source.Source{src}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	db, err := index.OpenRead(ctx, filepath.Join(dataDir, index.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for _, tc := range cases {
+		var got string
+		if err := db.SQL().QueryRow(`SELECT room FROM sessions WHERE id = ?`, "runs:"+tc.native).Scan(&got); err != nil {
+			t.Fatalf("query %s: %v", tc.native, err)
+		}
+		if got != tc.wantRoom {
+			t.Errorf("%s: room = %q, want %q", tc.native, got, tc.wantRoom)
+		}
+	}
 }

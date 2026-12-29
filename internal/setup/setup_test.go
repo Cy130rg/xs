@@ -34,8 +34,8 @@ func (f failingSource) List(context.Context) ([]source.Item, error) { return f.i
 func (f failingSource) Open(context.Context, source.Item, source.File) (io.ReadCloser, error) {
 	return nil, errors.New("unused")
 }
-func (f failingSource) Cwds(context.Context, source.Item, source.Opener) ([]string, bool, error) {
-	return nil, true, errors.New("unused")
+func (f failingSource) Cwds(context.Context, source.Item, source.Opener) ([]string, source.Placement, error) {
+	return nil, source.Unplaced, errors.New("unused")
 }
 func (f failingSource) Parse(context.Context, source.Item, source.Opener) ([]core.Session, error) {
 	return nil, errors.New("unused")

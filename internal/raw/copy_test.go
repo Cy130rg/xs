@@ -109,8 +109,8 @@ func (s *seekerSource) Open(_ context.Context, _ source.Item, f source.File) (io
 		io.Closer
 	}{bytes.NewReader(s.data[f.Rel]), io.NopCloser(nil)}, nil
 }
-func (s *seekerSource) Cwds(context.Context, source.Item, source.Opener) ([]string, bool, error) {
-	return nil, true, nil
+func (s *seekerSource) Cwds(context.Context, source.Item, source.Opener) ([]string, source.Placement, error) {
+	return nil, source.Unplaced, nil
 }
 func (s *seekerSource) Parse(context.Context, source.Item, source.Opener) ([]core.Session, error) {
 	return nil, nil
@@ -558,8 +558,8 @@ func (s *reopenFailSource) Open(context.Context, source.Item, source.File) (io.R
 	}
 	return io.NopCloser(bytes.NewReader(s.data)), nil
 }
-func (s *reopenFailSource) Cwds(context.Context, source.Item, source.Opener) ([]string, bool, error) {
-	return nil, true, nil
+func (s *reopenFailSource) Cwds(context.Context, source.Item, source.Opener) ([]string, source.Placement, error) {
+	return nil, source.Unplaced, nil
 }
 func (s *reopenFailSource) Parse(context.Context, source.Item, source.Opener) ([]core.Session, error) {
 	return nil, nil

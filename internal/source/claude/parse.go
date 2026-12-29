@@ -256,7 +256,7 @@ func (s *Source) parseSession(ctx context.Context, open source.Opener, f source.
 			if text, ok := queuedCommandText(rec.Attachment); ok && strings.TrimSpace(text) != "" {
 				role := core.RoleUser
 				if isHarnessText(text) {
-					role = core.RoleHarness
+					role = core.RoleSystem
 				}
 				sess.Turns = append(sess.Turns, core.Turn{
 					Seq:    seqBase,
@@ -322,7 +322,7 @@ func decodeMessageTurns(rec rawRecord, seqBase int, turnTime time.Time, toolName
 			return core.RoleAssistant
 		}
 		if isHarnessText(t) {
-			return core.RoleHarness
+			return core.RoleSystem
 		}
 		return core.RoleUser
 	}

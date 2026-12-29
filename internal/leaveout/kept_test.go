@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"xs/internal/lock"
+	"xs/internal/source"
 	"xs/internal/testkit"
 )
 
@@ -228,10 +229,10 @@ func TestKeptDamagedFileRefused(t *testing.T) {
 			if err := Undo(ctx, held, dataDir, "/workspace/a"); err == nil {
 				t.Error("Undo() = nil; want error")
 			}
-			if left, err := Judge(ctx, dataDir, []string{"/workspace/c"}, false, Markers(nil)); !left || err == nil {
+			if left, err := Judge(ctx, dataDir, []string{"/workspace/c"}, source.Placed, Markers(nil)); !left || err == nil {
 				t.Errorf("Judge() = (%v, %v), want (true, non-nil err)", left, err)
 			}
-			if left, err := Judge(ctx, dataDir, nil, true, Markers(nil)); !left || err == nil {
+			if left, err := Judge(ctx, dataDir, nil, source.Unplaced, Markers(nil)); !left || err == nil {
 				t.Errorf("Judge(unplaced) = (%v, %v), want (true, non-nil err)", left, err)
 			}
 

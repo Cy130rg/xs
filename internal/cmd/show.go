@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"strconv"
@@ -33,19 +32,15 @@ func Show(ctx context.Context, io IO, args []string) int {
 	}
 	var f search.Filter
 	fs := flag.NewFlagSet("show", flag.ContinueOnError)
-	fs.SetOutput(io.Err)
 	if err := BindFilterFlags(fs, &f); err != nil {
 		return fail(ExitFail, "%v", err)
 	}
-	ctxTurns := fs.Int("C", 3, "turns of context before and after :SEQ")
-	asJSON := fs.Bool("json", false, "output JSON")
+	ctxTurns := fs.Int("C", 3, "`N` show N turns before and after the one you name, not 3")
+	asJSON := fs.Bool("json", false, "for programs: JSON")
 
 	words, err := parseArgs(fs, args)
 	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return ExitOK
-		}
-		return ExitUsage
+		return flagResult(io, "show", fs, err)
 	}
 	if len(words) != 1 || words[0] == "" {
 		return fail(ExitUsage, "expected one session id")
@@ -57,6 +52,9 @@ func Show(ctx context.Context, io IO, args []string) int {
 	ref, hasRef, badRange := showParseRef(raw)
 	if f.Room == "" {
 		f.AllRooms = true
+	}
+	if f.Source == "" && !f.Workers {
+		f.AllSources = true
 	}
 	if err := f.Validate(); err != nil {
 		return fail(ExitUsage, "%v", err)
@@ -109,7 +107,7 @@ func Show(ctx context.Context, io IO, args []string) int {
 	s := res.Session
 	summary := core.SessionSummary{
 		ID: s.ID, Engine: s.Engine, Room: s.Room, Cwd: s.Cwd, Title: s.Title,
-		Kind: s.Kind, Worker: s.Worker, Finished: s.Finished,
+		Parent: s.Parent, Kind: s.Kind, Worker: s.Worker, Finished: s.Finished,
 		Started: s.Started, Ended: s.Ended, TurnCount: len(s.Turns),
 		Untrusted: res.Untrusted || s.Worker,
 	}

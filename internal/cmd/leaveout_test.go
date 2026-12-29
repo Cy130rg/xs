@@ -82,7 +82,7 @@ func TestLeaveOutFormsAndRelativeDir(t *testing.T) {
 
 	// Undo with relative directory.
 	code, out, errStr = leaveOutRun(t, "", "--undo", "my-proj")
-	if code != ExitOK || !strings.Contains(out, "next xs collect") {
+	if code != ExitOK || !strings.Contains(out, "run xs collect") {
 		t.Fatalf("--undo my-proj = (%d, %q, %q)", code, out, errStr)
 	}
 

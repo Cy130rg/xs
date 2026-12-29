@@ -21,6 +21,7 @@ import (
 	"xs/internal/raw"
 	"xs/internal/search"
 	"xs/internal/source"
+	"xs/internal/source/claude"
 	"xs/internal/source/fake"
 	"xs/internal/testkit"
 )
@@ -274,7 +275,7 @@ func TestRescrubRedoSessionUpdatedBeforeRepair(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = db.Close() }()
-		res, err := search.Find(ctx, db, dataDir, "repairedgrowthtoken", search.Filter{AllRooms: true}, 5, leaveout.Markers(nil))
+		res, err := search.Find(ctx, db, dataDir, "repairedgrowthtoken", (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "src"}}), 5, leaveout.Markers(nil))
 		if err != nil || len(res.Hits) != 1 {
 			t.Fatalf("Find(repairedgrowthtoken) hits=%d err=%v, want 1", len(res.Hits), err)
 		}
@@ -672,5 +673,64 @@ func TestRulesMovedRebuildsWithoutRescrub(t *testing.T) {
 	}
 	if room != c {
 		t.Fatalf("session room = %q, want %q", room, c)
+	}
+}
+
+func TestRewriteMainGoneUsesThreeValuedJudge(t *testing.T) {
+	testkit.Env(t)
+	fastPBKDF2(t)
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	for _, withList := range []bool{false, true} {
+		name := "empty_list"
+		if withList {
+			name = "non_empty_list"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dataDir := filepath.Join(root, "data")
+			srcRoot := filepath.Join(root, "claude")
+			dirKey := "madeup-rewrite-key-773311"
+			secretDir := filepath.Join(root, "proj-"+dirKey)
+			otherDir := filepath.Join(root, "other")
+			for _, d := range []string{secretDir, otherDir} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			secretFile := filepath.Join(root, "secrets.txt")
+			writeFile(t, secretFile, dirKey+"\n")
+			writeFileAt(t, filepath.Join(srcRoot, "-proj", "s1", "subagents", "agent-a.jsonl"),
+				claudeLine("user", secretDir, "helper with secret folder"), now)
+
+			src := claude.New("claude", srcRoot, false)
+			cfg := config.Config{DataDir: dataDir, PackAfterDays: 7}
+			held := takeLock(t, dataDir)
+			if rep, err := Run(ctx, held, cfg, []source.Source{src}, now); err != nil || len(rep.Failed) != 0 {
+				t.Fatalf("initial Run: err=%v failed=%v", err, rep.Failed)
+			}
+			if withList {
+				if err := leaveout.Add(ctx, held, dataDir, otherDir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg.SecretFiles = []string{secretFile}
+			if rep, err := Run(ctx, held, cfg, []source.Source{src}, now); err != nil || len(rep.Failed) != 0 {
+				t.Fatalf("rescrub Run: err=%v failed=%v", err, rep.Failed)
+			}
+			s1ID := core.SessionID{Source: "claude", Native: "s1"}
+			st, err := raw.LoadState(ctx, dataDir, s1ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if withList {
+				if st.LeftOut == nil || !st.LeftOut.Unplaced {
+					t.Fatalf("with non-empty list, LeftOut = %+v, want Unplaced=true", st.LeftOut)
+				}
+			} else if st.LeftOut != nil {
+				t.Fatalf("with empty list, LeftOut = %+v, want nil", st.LeftOut)
+			}
+		})
 	}
 }

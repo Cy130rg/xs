@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 
@@ -20,13 +19,10 @@ type versionOutput struct {
 // Version prints the xs build version in text or --json.
 func Version(ctx context.Context, io IO, args []string) int {
 	fs := flag.NewFlagSet("version", flag.ContinueOnError)
-	fs.SetOutput(io.Err)
-	asJSON := fs.Bool("json", false, "output JSON")
+	quietFlags(fs)
+	asJSON := fs.Bool("json", false, "for programs: JSON")
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return ExitOK
-		}
-		return ExitUsage
+		return flagResult(io, "version", fs, err)
 	}
 	if fs.NArg() != 0 {
 		_, _ = fmt.Fprintf(io.Err, "version: unexpected arguments\n")

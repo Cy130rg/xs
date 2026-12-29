@@ -76,10 +76,15 @@ flowchart LR
    sessions so `forget --folder` can find them).
 6. Queries verify the leave-out list is readable, open the index via
    `internal/index.OpenRead`, re-check `internal/leaveout` (across
-   parent/subagent groups and room matching), omit worker sessions unless `-W`
-   (or `show` by ID), label worker sessions untrusted, strip terminal control
-   sequences and BiDi runes, frame transcript lines with `"  | "`, and always
-   emit `core.Notice` in both text and `--json`.
+   parent/subagent groups and folder matching), read `hidden` from settings so
+   plain searches and `recent` cover only configured non-hidden sources (with
+   removed sources treated as hidden), filter to one source with `--source` or
+   to all unattended sessions with the silent `-W`/`--worker` alias, let `show`
+   find every source unless `--source` is given, count matching allowed hits in
+   hidden sources on search, label unattended sessions and turns `[unattended]`
+   (emitting `"unattended": true` beside `"worker"` in `--json`), strip
+   terminal control sequences and BiDi runes, frame transcript lines with
+   `"  | "`, and always emit `core.Notice` in both text and `--json`.
 
 ## Hard Invariants
 

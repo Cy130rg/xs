@@ -258,13 +258,13 @@ func TestShowCommand(t *testing.T) {
 
 	// Worker session found without -W and labelled untrusted in text and --json.
 	code, out, errStr = showRun(ctx, "job:7")
-	if code != ExitOK || !strings.Contains(out, "[UNTRUSTED WORKER]") {
-		t.Errorf("worker text = (%d, %q, %q), want [UNTRUSTED WORKER]", code, out, errStr)
+	if code != ExitOK || !strings.Contains(out, "[unattended]") {
+		t.Errorf("worker text = (%d, %q, %q), want [unattended]", code, out, errStr)
 	}
 	code, out, _ = showRun(ctx, "--json", "job:7")
 	var wRes search.ShowResult
-	if code != ExitOK || json.Unmarshal([]byte(out), &wRes) != nil || !wRes.Untrusted {
-		t.Errorf("worker json = (%d, %q), want untrusted=true", code, out)
+	if code != ExitOK || json.Unmarshal([]byte(out), &wRes) != nil || !wRes.Untrusted || !strings.Contains(out, `"unattended": true`) || !strings.Contains(out, `"worker": true`) {
+		t.Errorf("worker json = (%d, %q), want untrusted=true, unattended=true, worker=true", code, out)
 	}
 
 	// Missing turn and empty range exit 1.
@@ -353,5 +353,75 @@ func TestShowLeftOutPrivacy(t *testing.T) {
 				t.Errorf("left-out content leaked: %q", all)
 			}
 		})
+	}
+}
+
+func TestShowPrintsParentWithoutLookup(t *testing.T) {
+	ctx := context.Background()
+	dataDir, alphaRoom, otherRoom, _ := showSetupEnv(t)
+	t.Chdir(otherRoom)
+
+	db, err := index.Open(ctx, filepath.Join(dataDir, index.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := lock.Take(ctx, dataDir, time.Second)
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC)
+	if err := db.WriteSession(ctx, held, core.Session{
+		ID: core.SessionID{Source: "runs", Native: "child-1"}, Engine: "e",
+		Room: alphaRoom, Cwd: alphaRoom, Cwds: []string{alphaRoom},
+		Title: "Child", Parent: "claude:secret99", Kind: core.KindJob,
+		Started: t0, Ended: t0,
+		Turns: []core.Turn{{Seq: 1, Time: t0, Role: core.RoleUser, Text: "hi"}},
+	}); err != nil {
+		_ = held.Release()
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.WriteSession(ctx, held, core.Session{
+		ID: core.SessionID{Source: "runs", Native: "child-ctrl"}, Engine: "e",
+		Room: alphaRoom, Cwd: alphaRoom, Cwds: []string{alphaRoom},
+		Title: "CtrlChild", Parent: "claude:gone\x1b[31m", Kind: core.KindJob,
+		Started: t0, Ended: t0,
+		Turns: []core.Turn{{Seq: 1, Time: t0, Role: core.RoleUser, Text: "hi"}},
+	}); err != nil {
+		_ = held.Release()
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	_ = held.Release()
+	_ = db.Close()
+
+	code, out, errStr := showRun(ctx, "runs:child-1")
+	if code != ExitOK {
+		t.Fatalf("show child-1 exit=%d err=%q", code, errStr)
+	}
+	if !strings.Contains(out, `kind=job parent="claude:secret99" turns=1`) {
+		t.Errorf("text missing parent after kind: %q", out)
+	}
+	if strings.Contains(out, "SecretVaultTitle") || strings.Contains(out, "SecretTurnBody") {
+		t.Errorf("show leaked left-out parent: %q", out)
+	}
+	code, jOut, errStr := showRun(ctx, "--json", "runs:child-1")
+	if code != ExitOK || !strings.Contains(jOut, `"parent": "claude:secret99"`) {
+		t.Errorf("json missing parent: code=%d err=%q out=%q", code, errStr, jOut)
+	}
+
+	code, out, errStr = showRun(ctx, "runs:child-ctrl")
+	if code != ExitOK {
+		t.Fatalf("show child-ctrl exit=%d err=%q", code, errStr)
+	}
+	if strings.Contains(out, "\x1b") || !strings.Contains(out, `parent="claude:gone"`) {
+		t.Errorf("parent not sanitized: %q", out)
+	}
+
+	// Candidate listing must not print parent=.
+	code, out, _ = showRun(ctx, "runs:child-")
+	if code != ExitFail || strings.Contains(out, "parent=") {
+		t.Errorf("candidate list unexpectedly included parent=: code=%d out=%q", code, out)
 	}
 }

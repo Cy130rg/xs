@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"xs/internal/core"
 	"xs/internal/search"
+	"xs/internal/testkit"
 )
 
 func TestBindFilterFlagsValidation(t *testing.T) {
@@ -29,8 +31,8 @@ func TestBindFilterFlagsValidation(t *testing.T) {
 		t.Fatalf("BindFilterFlags() error = %v", err)
 	}
 
-	// Empty values are rejected for all five value-taking flags.
-	for _, flagName := range []string{"--folder=", "--room=", "--engine=", "--model=", "--since=", "--until="} {
+	// Empty values are rejected for all value-taking flags.
+	for _, flagName := range []string{"--folder=", "--room=", "--engine=", "--model=", "--source=", "--source= ", "--since=", "--until="} {
 		var tmp search.Filter
 		s := flag.NewFlagSet("test", flag.ContinueOnError)
 		s.SetOutput(io.Discard)
@@ -305,14 +307,120 @@ func TestBindKindAndSearchFilterFlags(t *testing.T) {
 	if sf.Kind != core.KindSubagent || sf.Role != core.RoleToolResult || sf.Tool != "Bash" || sf.Session != "claude:abc" {
 		t.Errorf("got filter %+v", sf)
 	}
-	sfs.Usage()
+	printDefaults(&helpBuf, sfs)
 	helpText := helpBuf.String()
-	for _, want := range []string{"-folder", "filter by folder name or path", "search all folders", "conversation", "job", "subagent", "user", "assistant", "tool_call", "tool_result", "harness", "-tool", "-session"} {
+	for _, want := range []string{"--folder", "one other folder", "-A, --all", "--source", "only this source", "conversation", "job", "subagent", "user", "assistant", "tool_call", "tool_result", "system", "--tool", "--session"} {
 		if !strings.Contains(helpText, want) {
 			t.Errorf("search help missing %q:\n%s", want, helpText)
+		}
+	}
+	if strings.Contains(helpText, "harness") {
+		t.Errorf("search help unexpectedly mentions harness:\n%s", helpText)
+	}
+	for _, hidden := range []string{"-W", "-worker", "-room"} {
+		if strings.Contains(helpText, hidden) {
+			t.Errorf("help text unexpectedly lists %q:\n%s", hidden, helpText)
 		}
 	}
 	if strings.Contains(strings.ToLower(helpText), "room") {
 		t.Errorf("help text mentions room:\n%s", helpText)
 	}
+
+	// --role accepts both system and legacy harness as RoleSystem; unknown passes through.
+	for _, tc := range []struct {
+		arg  string
+		want core.Role
+	}{
+		{"system", core.RoleSystem},
+		{"harness", core.RoleSystem},
+		{"bogus", core.Role("bogus")},
+	} {
+		var tmp search.Filter
+		s := flag.NewFlagSet("search", flag.ContinueOnError)
+		s.SetOutput(io.Discard)
+		if err := bindSearchFilterFlags(s, &tmp); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Parse([]string{"--role", tc.arg}); err != nil {
+			t.Fatalf("Parse(--role %s) err = %v", tc.arg, err)
+		}
+		if tmp.Role != tc.want {
+			t.Errorf("--role %s set Role=%q, want %q", tc.arg, tmp.Role, tc.want)
+		}
+	}
+}
+
+func TestBindFilterFlagsTilde(t *testing.T) {
+	home := testkit.Env(t)
+	work := filepath.Join(home, "work")
+	other := filepath.Join(home, "other")
+
+	cases := []struct {
+		name    string
+		args    []string
+		want    string
+		wantErr bool
+	}{
+		{name: "folder_tilde", args: []string{"--folder=~"}, want: home},
+		{name: "room_tilde", args: []string{"--room=~"}, want: home},
+		{name: "folder_tilde_slash", args: []string{"--folder=~/"}, want: home},
+		{name: "folder_eq_tilde_sub", args: []string{"--folder=~/work"}, want: work},
+		{name: "folder_arg_tilde_sub", args: []string{"--folder", "~/work"}, want: work},
+		{name: "room_eq_tilde_sub", args: []string{"--room=~/work"}, want: work},
+		{name: "folder_tilde_matches_room_full", args: []string{"--folder=~/work", "--room", work}, want: work},
+		{name: "room_tilde_matches_folder_full", args: []string{"--room=~/work", "--folder", work}, want: work},
+		{name: "folder_full_matches_room_tilde", args: []string{"--folder", work, "--room=~/work"}, want: work},
+		{name: "room_full_matches_folder_tilde", args: []string{"--room", work, "--folder=~/work"}, want: work},
+		{name: "folder_tilde_diff_room_full", args: []string{"--folder=~/work", "--room", other}, wantErr: true},
+		{name: "folder_tilde_user_unchanged", args: []string{"--folder=~alice"}, want: "~alice"},
+		{name: "room_tilde_user_sub_unchanged", args: []string{"--room=~alice/work"}, want: "~alice/work"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var f search.Filter
+			fs := flag.NewFlagSet("test", flag.ContinueOnError)
+			fs.SetOutput(io.Discard)
+			if err := BindFilterFlags(fs, &f); err != nil {
+				t.Fatal(err)
+			}
+			err := fs.Parse(tc.args)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("Parse(%v) succeeded (room=%q), want error", tc.args, f.Room)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Parse(%v) error = %v", tc.args, err)
+			}
+			if f.Room != tc.want {
+				t.Errorf("Parse(%v) Room = %q, want %q", tc.args, f.Room, tc.want)
+			}
+		})
+	}
+
+	t.Run("unset_home", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		for _, args := range [][]string{{"--folder=~"}, {"--folder=~/work"}, {"--room=~"}} {
+			var f search.Filter
+			fs := flag.NewFlagSet("test", flag.ContinueOnError)
+			fs.SetOutput(io.Discard)
+			if err := BindFilterFlags(fs, &f); err != nil {
+				t.Fatal(err)
+			}
+			if err := fs.Parse(args); err == nil {
+				t.Errorf("Parse(%v) with empty HOME succeeded, want error", args)
+			}
+		}
+		var f search.Filter
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		if err := BindFilterFlags(fs, &f); err != nil {
+			t.Fatal(err)
+		}
+		if err := fs.Parse([]string{"--folder", "atlas"}); err != nil || f.Room != "atlas" {
+			t.Errorf("plain folder with empty HOME = (%q, %v), want (\"atlas\", nil)", f.Room, err)
+		}
+	})
 }

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -189,5 +190,65 @@ func TestForgetEmptyFolderDoesNotEraseID(t *testing.T) {
 	var n int
 	if err := db.SQL().QueryRow(`SELECT count(*) FROM sessions WHERE id = ?`, id.String()).Scan(&n); err != nil || n != 1 {
 		t.Errorf("session count = %d (err=%v), want 1", n, err)
+	}
+}
+
+func TestForgetLoadsCustomLeaveOutMarkersForParentReport(t *testing.T) {
+	home := testkit.Env(t)
+	dataDir := filepath.Join(home, ".local", "share", "xs")
+	cfgDir := filepath.Join(home, ".config", "xs")
+	ctx := context.Background()
+
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(`{"leave_out_markers":[".priv"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	openDir := filepath.Join(home, "open")
+	privDir := filepath.Join(home, "priv")
+	if err := os.MkdirAll(privDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(privDir, ".priv"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	parentID := core.SessionID{Source: "claude", Native: "p1"}
+	seedCmdSession(t, dataDir, parentID, openDir, "parent")
+
+	held, err := lock.Take(ctx, dataDir, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := index.Open(ctx, filepath.Join(dataDir, index.FileName))
+	if err != nil {
+		_ = held.Release()
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		id  core.SessionID
+		cwd string
+	}{
+		{core.SessionID{Source: "runs", Native: "open-child"}, openDir},
+		{core.SessionID{Source: "runs", Native: "priv-child"}, privDir},
+	} {
+		if err := db.WriteSession(ctx, held, core.Session{
+			ID: c.id, Engine: "e", Parent: parentID.String(), Cwd: c.cwd, Cwds: []string{c.cwd}, Kind: core.KindJob,
+			Turns: []core.Turn{{Seq: 1, Role: core.RoleUser, Text: "c"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = db.Close()
+	_ = held.Release()
+
+	var out, errBuf bytes.Buffer
+	if code := Forget(ctx, IO{Out: &out, Err: &errBuf}, []string{parentID.String()}); code != ExitOK {
+		t.Fatalf("Forget exit=%d stderr=%q", code, errBuf.String())
+	}
+	want := "1 session names it as its parent and stays: runs:open-child.\n"
+	if !strings.HasSuffix(out.String(), want) || strings.Contains(out.String(), "priv-child") {
+		t.Errorf("unexpected stdout: %q", out.String())
 	}
 }

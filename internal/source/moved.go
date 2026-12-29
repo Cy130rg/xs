@@ -35,9 +35,9 @@ func (m *movedSource) Open(ctx context.Context, it Item, f File) (io.ReadCloser,
 	return m.src.Open(ctx, it, f)
 }
 
-func (m *movedSource) Cwds(ctx context.Context, it Item, open Opener) ([]string, bool, error) {
-	cwds, unplaced, err := m.src.Cwds(ctx, it, open)
-	return expandCwds(cwds, "", m.follow), unplaced, err
+func (m *movedSource) Cwds(ctx context.Context, it Item, open Opener) ([]string, Placement, error) {
+	cwds, placement, err := m.src.Cwds(ctx, it, open)
+	return expandCwds(cwds, "", m.follow), placement, err
 }
 
 func (m *movedSource) Parse(ctx context.Context, it Item, open Opener) ([]core.Session, error) {

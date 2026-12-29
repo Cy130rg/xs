@@ -26,12 +26,88 @@ type Paths struct {
 }
 
 // Source describes a configured session source.
-// Trust comes exclusively from Worker in settings, never from file contents.
+// Trust comes exclusively from Worker (JSON: unattended) in settings, never from file contents.
 type Source struct {
 	Name   string `json:"name"`
 	Kind   string `json:"kind"`
 	Path   string `json:"path"`
-	Worker bool   `json:"worker"`
+	Worker bool   `json:"unattended"`
+	Hidden bool   `json:"hidden"`
+}
+
+type rawSource struct {
+	Name       string          `json:"name"`
+	Kind       string          `json:"kind"`
+	Path       string          `json:"path"`
+	Worker     json.RawMessage `json:"worker"`
+	Unattended json.RawMessage `json:"unattended"`
+	Hidden     json.RawMessage `json:"hidden"`
+}
+
+func decodeOptBool(raw json.RawMessage) (val, set bool, err error) {
+	if raw == nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return false, false, nil
+	}
+	var b bool
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return false, false, err
+	}
+	return b, true, nil
+}
+
+// UnmarshalJSON decodes a source entry, rejecting unknown keys and
+// conflicting worker/unattended/hidden fields, and defaulting unattended to
+// true for session-format and worker kinds when neither unattended nor worker
+// is set.
+func (s *Source) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	var raw rawSource
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("unexpected trailing data")
+	}
+	if raw.Worker != nil && (raw.Unattended != nil || raw.Hidden != nil) {
+		return fmt.Errorf("source %q: cannot set worker together with unattended or hidden", raw.Name)
+	}
+	workerVal, workerSet, err := decodeOptBool(raw.Worker)
+	if err != nil {
+		return fmt.Errorf("source %q: worker: %w", raw.Name, err)
+	}
+	unattendedVal, unattendedSet, err := decodeOptBool(raw.Unattended)
+	if err != nil {
+		return fmt.Errorf("source %q: unattended: %w", raw.Name, err)
+	}
+	hiddenVal, hiddenSet, err := decodeOptBool(raw.Hidden)
+	if err != nil {
+		return fmt.Errorf("source %q: hidden: %w", raw.Name, err)
+	}
+
+	next := Source{
+		Name: raw.Name,
+		Kind: raw.Kind,
+		Path: raw.Path,
+	}
+	if workerSet {
+		next.Worker = workerVal
+		next.Hidden = workerVal
+	} else {
+		if unattendedSet {
+			next.Worker = unattendedVal
+		} else if raw.Kind == "session-format" || raw.Kind == "worker" {
+			next.Worker = true
+		}
+		if hiddenSet {
+			next.Hidden = hiddenVal
+		}
+	}
+	*s = next
+	return nil
 }
 
 // RoomRule defines a root directory whose subfolders containing Marker are
@@ -275,18 +351,27 @@ func LoadFile(ctx context.Context, path string, defaults Config) (Config, error)
 	if err := ctx.Err(); err != nil {
 		return Config{}, fmt.Errorf("load settings %s: %w", path, err)
 	}
-	cfg := cloneConfig(defaults)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return cfg, nil
+			return cloneConfig(defaults), nil
 		}
 		return Config{}, fmt.Errorf("read settings %s: %w", path, err)
 	}
-
-	raw, folderMarkers, legacyRooms, err := decodeSettingsJSON(data)
+	cfg, err := LoadBytes(data, defaults)
 	if err != nil {
 		return Config{}, fmt.Errorf("parse settings %s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// LoadBytes parses and validates JSON settings bytes on top of defaults.
+// Unknown JSON keys return an error naming the key.
+func LoadBytes(data []byte, defaults Config) (Config, error) {
+	cfg := cloneConfig(defaults)
+	raw, folderMarkers, legacyRooms, err := decodeSettingsJSON(data)
+	if err != nil {
+		return Config{}, err
 	}
 	if raw.DataDir != nil {
 		cfg.DataDir = *raw.DataDir
@@ -315,20 +400,20 @@ func LoadFile(ctx context.Context, path string, defaults Config) (Config, error)
 	}
 
 	if cfg.PackAfterDays < 0 {
-		return Config{}, fmt.Errorf("parse settings %s: pack_after_days must be non-negative", path)
+		return Config{}, errors.New("pack_after_days must be non-negative")
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = defaults.DataDir
 	}
 	if !filepath.IsAbs(cfg.DataDir) {
-		return Config{}, fmt.Errorf("parse settings %s: data_dir must be an absolute path: %q", path, cfg.DataDir)
+		return Config{}, fmt.Errorf("data_dir must be an absolute path: %q", cfg.DataDir)
 	}
 	if cfg.SecretFiles == nil {
 		cfg.SecretFiles = []string{}
 	}
 	for i, sf := range cfg.SecretFiles {
 		if sf == "" || !filepath.IsAbs(sf) {
-			return Config{}, fmt.Errorf("parse settings %s: secret_files[%d] must be an absolute path: %q", path, i, sf)
+			return Config{}, fmt.Errorf("secret_files[%d] must be an absolute path: %q", i, sf)
 		}
 	}
 	if cfg.Sources == nil {
@@ -337,23 +422,23 @@ func LoadFile(ctx context.Context, path string, defaults Config) (Config, error)
 	seenSources := make(map[string]bool, len(cfg.Sources))
 	for i, src := range cfg.Sources {
 		if src.Name == "" {
-			return Config{}, fmt.Errorf("parse settings %s: sources[%d].name is required", path, i)
+			return Config{}, fmt.Errorf("sources[%d].name is required", i)
 		}
 		if !(core.SessionID{Source: src.Name, Native: "x"}).Valid() {
-			return Config{}, fmt.Errorf("parse settings %s: sources[%d].name %q is invalid", path, i, src.Name)
+			return Config{}, fmt.Errorf("sources[%d].name %q is invalid", i, src.Name)
 		}
 		if seenSources[src.Name] {
-			return Config{}, fmt.Errorf("parse settings %s: duplicate sources name %q", path, src.Name)
+			return Config{}, fmt.Errorf("duplicate sources name %q", src.Name)
 		}
 		seenSources[src.Name] = true
 		if src.Kind == "" {
-			return Config{}, fmt.Errorf("parse settings %s: sources[%d].kind is required", path, i)
+			return Config{}, fmt.Errorf("sources[%d].kind is required", i)
 		}
 		if src.Path == "" {
-			return Config{}, fmt.Errorf("parse settings %s: sources[%d].path is required", path, i)
+			return Config{}, fmt.Errorf("sources[%d].path is required", i)
 		}
 		if !filepath.IsAbs(src.Path) {
-			return Config{}, fmt.Errorf("parse settings %s: sources[%d].path must be an absolute path: %q", path, i, src.Path)
+			return Config{}, fmt.Errorf("sources[%d].path must be an absolute path: %q", i, src.Path)
 		}
 	}
 	if cfg.Rooms == nil {
@@ -361,21 +446,21 @@ func LoadFile(ctx context.Context, path string, defaults Config) (Config, error)
 	}
 	for i, r := range cfg.Rooms {
 		if r.Root == "" || !filepath.IsAbs(r.Root) {
-			return Config{}, fmt.Errorf("parse settings %s: folder_markers[%d].root must be an absolute path: %q", path, i, r.Root)
+			return Config{}, fmt.Errorf("folder_markers[%d].root must be an absolute path: %q", i, r.Root)
 		}
 	}
 	if cfg.Moved == nil {
 		cfg.Moved = []Move{}
 	}
 	if err := validateMoved(cfg.Moved); err != nil {
-		return Config{}, fmt.Errorf("parse settings %s: %w", path, err)
+		return Config{}, err
 	}
 	if cfg.LeaveOutMarkers == nil {
 		cfg.LeaveOutMarkers = []string{}
 	}
 	for i, m := range cfg.LeaveOutMarkers {
 		if m == "" || m == "." || m == ".." || strings.ContainsAny(m, "/\\\x00") {
-			return Config{}, fmt.Errorf("parse settings %s: leave_out_markers[%d] must be a file name: %q", path, i, m)
+			return Config{}, fmt.Errorf("leave_out_markers[%d] must be a file name: %q", i, m)
 		}
 	}
 	return cfg, nil

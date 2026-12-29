@@ -131,12 +131,12 @@ func (s *Source) Open(ctx context.Context, it source.Item, f source.File) (io.Re
 }
 
 // Cwds returns every distinct folder recorded across the session and its
-// subagents by reading through open. unplaced is true if any session is unplaced
-// or if no folders are recorded.
-func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, bool, error) {
+// subagents by reading through open. Placement is source.Unplaced if any
+// session is unplaced or if no folders are recorded.
+func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, source.Placement, error) {
 	sessions, err := s.Parse(ctx, it, open)
 	if err != nil {
-		return nil, true, err
+		return nil, source.Unplaced, err
 	}
 	seen := map[string]bool{}
 	var cwds []string
@@ -157,10 +157,10 @@ func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) (
 		}
 	}
 	sort.Strings(cwds)
-	if len(cwds) == 0 {
-		unplaced = true
+	if unplaced || len(cwds) == 0 {
+		return cwds, source.Unplaced, nil
 	}
-	return cwds, unplaced, nil
+	return cwds, source.Placed, nil
 }
 
 // Parse reads and decodes the session and its subagents using open.

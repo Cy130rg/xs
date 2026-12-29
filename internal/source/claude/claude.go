@@ -187,14 +187,17 @@ func (s *Source) Open(ctx context.Context, it source.Item, f source.File) (io.Re
 }
 
 // Cwds extracts every top-level cwd referenced across all *.jsonl and
-// *.jsonl.prev-N files of it, setting unplaced when placement cannot be determined
-// or when none of it's files is the main conversation (NATIVE.jsonl or NATIVE.jsonl.prev-N).
-func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, bool, error) {
+// *.jsonl.prev-N files of it. It returns source.Unplaced when placement cannot
+// be determined (unreadable file, close error, conversation record without a
+// cwd, or no cwds at all), source.MainGone when everything else is fine but
+// none of it's files is the main conversation (NATIVE.jsonl or
+// NATIVE.jsonl.prev-N), and source.Placed otherwise.
+func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) ([]string, source.Placement, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, true, fmt.Errorf("claude cwds %s: %w", it.ID, err)
+		return nil, source.Unplaced, fmt.Errorf("claude cwds %s: %w", it.ID, err)
 	}
 	if open == nil {
-		return nil, true, fmt.Errorf("claude cwds %s: nil opener", it.ID)
+		return nil, source.Unplaced, fmt.Errorf("claude cwds %s: nil opener", it.ID)
 	}
 	seen := map[string]bool{}
 	var cwds []string
@@ -210,7 +213,7 @@ func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) (
 			hasMain = true
 		}
 		if err := ctx.Err(); err != nil {
-			return cwds, true, fmt.Errorf("claude cwds %s: %w", it.ID, err)
+			return cwds, source.Unplaced, fmt.Errorf("claude cwds %s: %w", it.ID, err)
 		}
 		rc, err := open(ctx, f)
 		if err != nil {
@@ -249,10 +252,13 @@ func (s *Source) Cwds(ctx context.Context, it source.Item, open source.Opener) (
 			errs = append(errs, fmt.Errorf("claude cwds %s/%s: close: %w", it.ID, f.Rel, closeErr))
 		}
 	}
-	if len(cwds) == 0 || !hasMain {
-		unplaced = true
+	if unplaced || len(cwds) == 0 {
+		return cwds, source.Unplaced, errors.Join(errs...)
 	}
-	return cwds, unplaced, errors.Join(errs...)
+	if !hasMain {
+		return cwds, source.MainGone, errors.Join(errs...)
+	}
+	return cwds, source.Placed, errors.Join(errs...)
 }
 
 func isJSONLOrPrev(rel string) bool {

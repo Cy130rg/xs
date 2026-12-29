@@ -113,9 +113,9 @@ func TestBuildSourcesWrapsMoved(t *testing.T) {
 		open := func(ctx context.Context, f source.File) (io.ReadCloser, error) {
 			return src.Open(ctx, it, f)
 		}
-		cwds, unplaced, err := src.Cwds(ctx, it, open)
-		if err != nil || unplaced {
-			t.Fatalf("%s Cwds: cwds=%v unplaced=%v err=%v", src.Name(), cwds, unplaced, err)
+		cwds, placement, err := src.Cwds(ctx, it, open)
+		if err != nil || placement != source.Placed {
+			t.Fatalf("%s Cwds: cwds=%v placement=%v err=%v", src.Name(), cwds, placement, err)
 		}
 		if !reflect.DeepEqual(cwds, want) {
 			t.Errorf("%s Cwds = %v, want %v", src.Name(), cwds, want)
@@ -130,5 +130,96 @@ func TestBuildSourcesWrapsMoved(t *testing.T) {
 		if sessions[0].Cwd != "/a" {
 			t.Errorf("%s Parse Cwd = %q, want /a", src.Name(), sessions[0].Cwd)
 		}
+	}
+}
+
+func TestBuildSourcesSessionFormatMatchesWorker(t *testing.T) {
+	ctx := context.Background()
+	dropDir := t.TempDir()
+	lines := `{"type":"session","version":1,"engine":"example-engine","project":"acme/p","cwd":"/a","title":"t","job":"j1","started":"2026-01-10T10:00:00Z"}` + "\n" +
+		`{"type":"turn","time":"2026-01-10T10:00:01Z","role":"user","text":"hello"}` + "\n" +
+		`{"type":"end","time":"2026-01-10T10:00:02Z"}` + "\n"
+	if err := os.WriteFile(filepath.Join(dropDir, "j1.jsonl"), []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, workerFlag := range []bool{true, false} {
+		name := "attended"
+		if workerFlag {
+			name = "unattended"
+		}
+		t.Run(name, func(t *testing.T) {
+			moved := []config.Move{{Old: "/a", New: "/b"}}
+			oldSrcs, err := BuildSources(config.Config{
+				Sources: []config.Source{{Name: "drop", Kind: "worker", Path: dropDir, Worker: workerFlag}},
+				Moved:   moved,
+			})
+			if err != nil {
+				t.Fatalf("BuildSources(worker): %v", err)
+			}
+			newSrcs, err := BuildSources(config.Config{
+				Sources: []config.Source{{Name: "drop", Kind: "session-format", Path: dropDir, Worker: workerFlag}},
+				Moved:   moved,
+			})
+			if err != nil {
+				t.Fatalf("BuildSources(session-format): %v", err)
+			}
+			if len(oldSrcs) != 1 || len(newSrcs) != 1 {
+				t.Fatalf("len old=%d new=%d, want 1 each", len(oldSrcs), len(newSrcs))
+			}
+			if reflect.TypeOf(oldSrcs[0]) != reflect.TypeOf(newSrcs[0]) {
+				t.Fatalf("types differ: worker=%T session-format=%T", oldSrcs[0], newSrcs[0])
+			}
+
+			oldItems, err := oldSrcs[0].List(ctx)
+			if err != nil || len(oldItems) != 1 {
+				t.Fatalf("worker List: items=%v err=%v", oldItems, err)
+			}
+			newItems, err := newSrcs[0].List(ctx)
+			if err != nil || len(newItems) != 1 {
+				t.Fatalf("session-format List: items=%v err=%v", newItems, err)
+			}
+			if !reflect.DeepEqual(oldItems, newItems) {
+				t.Fatalf("List mismatch: worker=%+v session-format=%+v", oldItems, newItems)
+			}
+
+			oldOpen := func(ctx context.Context, f source.File) (io.ReadCloser, error) {
+				return oldSrcs[0].Open(ctx, oldItems[0], f)
+			}
+			newOpen := func(ctx context.Context, f source.File) (io.ReadCloser, error) {
+				return newSrcs[0].Open(ctx, newItems[0], f)
+			}
+
+			oldCwds, oldPlace, err := oldSrcs[0].Cwds(ctx, oldItems[0], oldOpen)
+			if err != nil {
+				t.Fatalf("worker Cwds: %v", err)
+			}
+			newCwds, newPlace, err := newSrcs[0].Cwds(ctx, newItems[0], newOpen)
+			if err != nil {
+				t.Fatalf("session-format Cwds: %v", err)
+			}
+			if oldPlace != newPlace || !reflect.DeepEqual(oldCwds, newCwds) {
+				t.Fatalf("Cwds mismatch: worker=(%v,%v) session-format=(%v,%v)", oldCwds, oldPlace, newCwds, newPlace)
+			}
+
+			oldSess, err := oldSrcs[0].Parse(ctx, oldItems[0], oldOpen)
+			if err != nil || len(oldSess) != 1 {
+				t.Fatalf("worker Parse: len=%d err=%v", len(oldSess), err)
+			}
+			newSess, err := newSrcs[0].Parse(ctx, newItems[0], newOpen)
+			if err != nil || len(newSess) != 1 {
+				t.Fatalf("session-format Parse: len=%d err=%v", len(newSess), err)
+			}
+			if !reflect.DeepEqual(oldSess, newSess) {
+				t.Fatalf("Parse mismatch:\nworker:         %+v\nsession-format: %+v", oldSess, newSess)
+			}
+			if newSess[0].Worker != workerFlag {
+				t.Errorf("Worker = %v, want %v", newSess[0].Worker, workerFlag)
+			}
+			wantCwds := []string{"/a", "/b"}
+			if !reflect.DeepEqual(newSess[0].Cwds, wantCwds) {
+				t.Errorf("Cwds = %v, want %v", newSess[0].Cwds, wantCwds)
+			}
+		})
 	}
 }

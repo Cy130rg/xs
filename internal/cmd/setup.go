@@ -309,6 +309,9 @@ func (t *trackTimer) Supported() bool { return timer.Supported(t.tm) }
 func (t *trackTimer) Describe() string { return timer.Describe(t.tm) }
 
 func setupWithTimer(ctx context.Context, std IO, args []string, tm timer.Timer) int {
+	if helpAsked(args) {
+		return writeHelp(std.Out, "setup", nil)
+	}
 	if len(args) != 0 {
 		_, _ = fmt.Fprintln(std.Err, "Usage: xs setup")
 		return ExitUsage

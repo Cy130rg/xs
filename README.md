@@ -11,7 +11,7 @@ For Linux, and for Macs with Apple silicon.
 Homebrew:
 
 ```sh
-brew install cy130rg/tap/xs && xs setup
+brew install cy130rg/tap/xs
 ```
 
 The first time, Homebrew asks whether to trust this formula; answer `y`.
@@ -20,10 +20,24 @@ Debian and Ubuntu:
 
 ```sh
 curl -fLO https://github.com/Cy130rg/xs/releases/latest/download/xs_amd64.deb
-sudo apt install ./xs_amd64.deb && xs setup
+sudo apt install ./xs_amd64.deb
 ```
 
-`xs setup` asks before it changes anything. [Install details, arm64, updates, removing](docs/install.md), or [install from the archive or the source](docs/install-archive.md).
+[Without root, or from the source](docs/install-archive.md)
+
+Then, for each folder whose sessions should stay private:
+
+```sh
+xs leave-out FOLDER
+```
+
+And set it up:
+
+```sh
+xs setup
+```
+
+It asks before it changes anything. At the end it offers to tell your AI about `xs`; say yes.
 
 ![Three questions about past work, each answered by one xs search in a terminal.](docs/xs.gif)
 
@@ -39,17 +53,17 @@ xs show ID:SEQ        read a hit
 
 It collects your sessions every 15 minutes, keeps them compressed on your own computer, and finds anything in them in about a tenth of a second. It never uses the network.
 
+**Easy on your agent's context.** Start a fresh session instead of dragging a long one along. Looking up something from an old session added about 8,000 tokens; the old sessions themselves had grown by about 170,000 (typical of ten questions, measured with Claude Code on one desktop PC).
+
 Known kinds of passwords and keys are taken out before anything is saved, but some can get through, and the archive isn't encrypted: [privacy](docs/privacy.md).
 
 ## More
 
 - [Using xs, and what to do when something is wrong](docs/guide.md)
+- [Installing: arm64, updates, removing](docs/install.md)
 - [The page for your AI](docs/for-your-ai.md)
-- [Settings and all flags](docs/settings.md)
-- [Keeping secrets out](docs/secrets.md)
-- [Adding another AI tool](docs/worker-format.md)
-- [How it works](docs/ARCHITECTURE.md) and [contributing](CONTRIBUTING.md)
-- [Porting it to another system](CONTRIBUTING.md#porting-it-to-another-system)
+
+How it works, contributing, porting it to another system: [on GitHub](https://github.com/Cy130rg/xs/blob/main/CONTRIBUTING.md).
 
 All our tools: [cy130rg.com](https://cy130rg.com). Bugs and questions: [issues](https://github.com/Cy130rg/xs/issues). Security problems: [report privately](https://github.com/Cy130rg/xs/security/advisories/new).
 

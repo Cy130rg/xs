@@ -159,7 +159,7 @@ func TestHalfLineSubagent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			res, err := search.Find(ctx, db, dataDir, findWord, search.Filter{AllRooms: true}, 10, leaveout.Markers(nil))
+			res, err := search.Find(ctx, db, dataDir, findWord, (search.Filter{AllRooms: true}).WithSources([]config.Source{{Name: "claude"}}), 10, leaveout.Markers(nil))
 			_ = db.Close()
 			if err != nil {
 				t.Fatalf("search.Find: %v", err)

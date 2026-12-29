@@ -558,6 +558,8 @@ func TestInFolderTable(t *testing.T) {
 	sTwo := addSess("claude", "two", "", core.KindConversation, false, dirOther, dirABSub)
 	sParent := addSess("claude", "parent", "", core.KindConversation, false, dirOther)
 	_ = addSess("claude", "parent.sub", sParent.String(), core.KindSubagent, false, dirAB)
+	sNonSubParent := addSess("claude", "nonsub-parent", "", core.KindConversation, false, dirOther)
+	sNonSubChild := addSess("claude", "nonsub-child", sNonSubParent.String(), core.KindJob, false, dirAB)
 	sWorker := addSess("worker", "job-1", "", core.KindJob, true, dirABSub)
 
 	if _, err := InFolder(ctx, db, "relative/dir"); err == nil {
@@ -569,7 +571,7 @@ func TestInFolderTable(t *testing.T) {
 		dir  string
 		want []core.SessionID
 	}{
-		{"ab_tree_excludes_abc_includes_subagent_parent_and_worker", dirAB, []core.SessionID{sBelow, sExact, sParent, sTwo, sWorker}},
+		{"ab_tree_excludes_abc_includes_subagent_parent_and_worker", dirAB, []core.SessionID{sBelow, sExact, sNonSubChild, sParent, sTwo, sWorker}},
 		{"sibling_abc_only", dirABC, []core.SessionID{sSib}},
 		{"real_dir_matches_symlink_session", dirReal, []core.SessionID{sLink}},
 		{"symlink_dir_matches_symlink_session", dirLink, []core.SessionID{sLink}},
@@ -638,6 +640,8 @@ func TestSessionCrossSourceParentAndSubagentWithoutSameSourceParent(t *testing.T
 
 	seed(parentID, "", core.KindConversation, false, otherDir, true)
 	seed(sameSubID, parentID.String(), core.KindSubagent, false, otherDir, false)
+	sameNonSubID := core.SessionID{Source: "claude", Native: "parent-1-job"}
+	seed(sameNonSubID, parentID.String(), core.KindJob, false, otherDir, true)
 	seed(crossChildID, parentID.String(), core.KindJob, true, otherDir, true)
 	seed(orphanSubID, "", core.KindSubagent, false, otherDir, true)
 	seed(crossFolderID, "claude:parent-2", core.KindJob, true, workerDir, true)
@@ -651,23 +655,28 @@ func TestSessionCrossSourceParentAndSubagentWithoutSameSourceParent(t *testing.T
 			t.Errorf("expected %s deleted, count=%d err=%v", gone, n, err)
 		}
 	}
-	// Cross-source worker child stays intact after parent is forgotten.
-	var n int
-	if err := db.SQL().QueryRow(`SELECT count(*) FROM sessions WHERE id = ?`, crossChildID.String()).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("expected %s intact, count=%d err=%v", crossChildID, n, err)
-	}
-	if _, err := os.Stat(stateFilePath(dataDir, crossChildID)); err != nil {
-		t.Fatalf("expected %s state intact: %v", crossChildID, err)
+	// Same-source non-subagent and cross-source worker child stay intact after parent is forgotten.
+	for _, kept := range []core.SessionID{sameNonSubID, crossChildID} {
+		var n int
+		if err := db.SQL().QueryRow(`SELECT count(*) FROM sessions WHERE id = ?`, kept.String()).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("expected %s intact, count=%d err=%v", kept, n, err)
+		}
+		if _, err := os.Stat(stateFilePath(dataDir, kept)); err != nil {
+			t.Fatalf("expected %s state intact: %v", kept, err)
+		}
 	}
 
-	// Cross-source child and orphan subagent can each be forgotten by their own ID.
+	// Same-source non-subagent, cross-source child, and orphan subagent can each be forgotten by their own ID.
+	if err := Session(ctx, held, dataDir, db, sameNonSubID); err != nil {
+		t.Fatalf("Session(sameNonSub): %v", err)
+	}
 	if err := Session(ctx, held, dataDir, db, crossChildID); err != nil {
 		t.Fatalf("Session(crossChild): %v", err)
 	}
 	if err := Session(ctx, held, dataDir, db, orphanSubID); err != nil {
 		t.Fatalf("Session(orphanSub): %v", err)
 	}
-	for _, gone := range []core.SessionID{crossChildID, orphanSubID} {
+	for _, gone := range []core.SessionID{sameNonSubID, crossChildID, orphanSubID} {
 		var c int
 		if err := db.SQL().QueryRow(`SELECT count(*) FROM sessions WHERE id = ?`, gone.String()).Scan(&c); err != nil || c != 0 {
 			t.Errorf("expected %s deleted, count=%d err=%v", gone, c, err)
@@ -687,6 +696,7 @@ func TestSessionCrossSourceParentAndSubagentWithoutSameSourceParent(t *testing.T
 	}
 
 	// Folder erases cross-source worker child cleanly.
+	var n int
 	erased, err := Folder(ctx, held, dataDir, db, workerDir)
 	if err != nil || erased != 1 {
 		t.Fatalf("Folder(workerDir) = (%d, %v), want (1, nil)", erased, err)

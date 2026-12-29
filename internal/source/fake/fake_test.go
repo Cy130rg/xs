@@ -63,12 +63,12 @@ func TestFakeSourceContract(t *testing.T) {
 		}
 	}
 
-	cwds, unplaced, err := src.Cwds(ctx, items[0], openerFor(items[0]))
+	cwds, placement, err := src.Cwds(ctx, items[0], openerFor(items[0]))
 	if err != nil {
 		t.Fatalf("Cwds(new): %v", err)
 	}
-	if unplaced {
-		t.Errorf("expected new session to be placed")
+	if placement != source.Placed {
+		t.Errorf("expected new session to be placed, got %v", placement)
 	}
 	wantCwds := []string{"/workspace/alpha", "/workspace/beta"}
 	if !reflect.DeepEqual(cwds, wantCwds) {
@@ -91,11 +91,11 @@ func TestFakeSourceContract(t *testing.T) {
 		}
 	}
 
-	_, oldUnplaced, err := src.Cwds(ctx, items[1], openerFor(items[1]))
+	_, oldPlacement, err := src.Cwds(ctx, items[1], openerFor(items[1]))
 	if err != nil {
 		t.Fatalf("Cwds(old): %v", err)
 	}
-	if !oldUnplaced {
-		t.Errorf("expected old session to be unplaced")
+	if oldPlacement != source.Unplaced {
+		t.Errorf("expected old session to be unplaced, got %v", oldPlacement)
 	}
 }

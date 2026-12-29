@@ -138,10 +138,19 @@ func TestSessionIDStringAndParse(t *testing.T) {
 }
 
 func TestRoleAndKindValid(t *testing.T) {
-	for _, r := range []Role{RoleUser, RoleAssistant, RoleToolCall, RoleToolResult, RoleHarness} {
+	if RoleSystem != "system" {
+		t.Errorf("RoleSystem = %q, want %q", RoleSystem, "system")
+	}
+	if RoleLegacyHarness != "harness" {
+		t.Errorf("RoleLegacyHarness = %q, want %q", RoleLegacyHarness, "harness")
+	}
+	for _, r := range []Role{RoleUser, RoleAssistant, RoleToolCall, RoleToolResult, RoleSystem} {
 		if !r.Valid() {
 			t.Errorf("Role(%q).Valid() = false, want true", r)
 		}
+	}
+	if RoleLegacyHarness.Valid() {
+		t.Errorf("RoleLegacyHarness.Valid() = true, want false")
 	}
 	if Role("unknown").Valid() {
 		t.Errorf("Role(unknown).Valid() = true, want false")
@@ -153,5 +162,33 @@ func TestRoleAndKindValid(t *testing.T) {
 	}
 	if Kind("unknown").Valid() {
 		t.Errorf("Kind(unknown).Valid() = true, want false")
+	}
+}
+
+func TestParseRole(t *testing.T) {
+	cases := []struct {
+		in        string
+		want      Role
+		wantValid bool
+	}{
+		{in: "user", want: RoleUser, wantValid: true},
+		{in: "assistant", want: RoleAssistant, wantValid: true},
+		{in: "tool_call", want: RoleToolCall, wantValid: true},
+		{in: "tool_result", want: RoleToolResult, wantValid: true},
+		{in: "system", want: RoleSystem, wantValid: true},
+		{in: "harness", want: RoleSystem, wantValid: true},
+		{in: "unknown", want: Role("unknown"), wantValid: false},
+		{in: "", want: Role(""), wantValid: false},
+		{in: "Harness", want: Role("Harness"), wantValid: false},
+		{in: "System", want: Role("System"), wantValid: false},
+	}
+	for _, tc := range cases {
+		got := ParseRole(tc.in)
+		if got != tc.want {
+			t.Errorf("ParseRole(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if got.Valid() != tc.wantValid {
+			t.Errorf("ParseRole(%q).Valid() = %v, want %v", tc.in, got.Valid(), tc.wantValid)
+		}
 	}
 }

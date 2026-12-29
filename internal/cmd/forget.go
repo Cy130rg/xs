@@ -11,6 +11,7 @@ import (
 	"xs/internal/config"
 	"xs/internal/forget"
 	"xs/internal/index"
+	"xs/internal/leaveout"
 	"xs/internal/lock"
 )
 
@@ -23,14 +24,11 @@ func Forget(ctx context.Context, io IO, args []string) int {
 		return ExitFail
 	}
 	fs := flag.NewFlagSet("forget", flag.ContinueOnError)
-	fs.SetOutput(io.Err)
-	folder := fs.String("folder", "", "erase all sessions recorded under this folder")
-	yes := fs.Bool("yes", false, "skip confirmation prompt when using --folder")
+	quietFlags(fs)
+	folder := fs.String("folder", "", "`DIR` erase all sessions of this folder and the folders below it")
+	yes := fs.Bool("yes", false, "with --folder: don't ask")
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return ExitOK
-		}
-		return ExitUsage
+		return flagResult(io, "forget", fs, err)
 	}
 	folderSet := false
 	fs.Visit(func(f *flag.Flag) {
@@ -50,9 +48,10 @@ func Forget(ctx context.Context, io IO, args []string) int {
 	} else {
 		id = pos[0]
 	}
+	var cfg config.Config
 	var paths config.Paths
 	if err == nil {
-		_, paths, err = config.Load(ctx)
+		cfg, paths, err = config.Load(ctx)
 	}
 	if err != nil {
 		return fail(err)
@@ -70,7 +69,7 @@ func Forget(ctx context.Context, io IO, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	if err := errors.Join(forget.Command(ctx, held, paths.Data, db, id, dir, *yes, answers(io.In), io.Out), db.Close()); err != nil {
+	if err := errors.Join(forget.Command(ctx, held, paths.Data, db, id, dir, *yes, leaveout.Markers(cfg.LeaveOutMarkers), answers(io.In), io.Out), db.Close()); err != nil {
 		return fail(err)
 	}
 	return ExitOK

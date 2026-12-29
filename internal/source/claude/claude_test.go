@@ -111,12 +111,12 @@ func TestTranscripts(t *testing.T) {
 		t.Fatalf("unexpected subagent turns: %+v", sub.Turns)
 	}
 
-	cwds, unplaced, err := src.Cwds(ctx, alpha, srcOpener(src, alpha))
+	cwds, placement, err := src.Cwds(ctx, alpha, srcOpener(src, alpha))
 	if err != nil {
 		t.Fatalf("Cwds() error = %v", err)
 	}
-	if unplaced || !reflect.DeepEqual(cwds, []string{"/workspace/alpha"}) {
-		t.Fatalf("Cwds() = (%v, %v), want ([/workspace/alpha], false)", cwds, unplaced)
+	if placement != source.Placed || !reflect.DeepEqual(cwds, []string{"/workspace/alpha"}) {
+		t.Fatalf("Cwds() = (%v, %v), want ([/workspace/alpha], placed)", cwds, placement)
 	}
 }
 
@@ -174,7 +174,7 @@ func TestRolesAndHarness(t *testing.T) {
 		{
 			name:     "attachment_queued_command_harness",
 			line:     `{"type":"attachment","cwd":"/w","attachment":{"type":"queued_command","prompt":"<task-notification>done</task-notification>"}}`,
-			want:     []core.Role{core.RoleHarness},
+			want:     []core.Role{core.RoleSystem},
 			wantText: "<task-notification>done</task-notification>",
 		},
 		{
@@ -185,27 +185,27 @@ func TestRolesAndHarness(t *testing.T) {
 		{
 			name: "harness_task_notification",
 			line: `{"type":"user","cwd":"/w","message":{"content":"<task-notification>done</task-notification>"}}`,
-			want: []core.Role{core.RoleHarness},
+			want: []core.Role{core.RoleSystem},
 		},
 		{
 			name: "harness_system_reminder",
 			line: `{"type":"user","cwd":"/w","message":{"content":"<system-reminder>note</system-reminder>"}}`,
-			want: []core.Role{core.RoleHarness},
+			want: []core.Role{core.RoleSystem},
 		},
 		{
 			name: "harness_local_command_all",
 			line: `{"type":"user","cwd":"/w","message":{"content":"<local-command-caveat>c</local-command-caveat>\n<local-command-stdout>o</local-command-stdout>\n<local-command-stderr>e</local-command-stderr>"}}`,
-			want: []core.Role{core.RoleHarness},
+			want: []core.Role{core.RoleSystem},
 		},
 		{
 			name: "harness_bash_stdout_stderr",
 			line: `{"type":"user","cwd":"/w","message":{"content":"<bash-stdout>ok</bash-stdout><bash-stderr>warn</bash-stderr>"}}`,
-			want: []core.Role{core.RoleHarness},
+			want: []core.Role{core.RoleSystem},
 		},
 		{
 			name: "harness_interrupted",
 			line: `{"type":"user","cwd":"/w","message":{"content":"[Request interrupted by user for tool use]"}}`,
-			want: []core.Role{core.RoleHarness},
+			want: []core.Role{core.RoleSystem},
 		},
 		{
 			name: "harness_unclosed_stays_user",
@@ -390,12 +390,12 @@ func TestCwds(t *testing.T) {
 	}
 	src := New("claude", "", false)
 	it := itemFromFiles("claude", "s1", files)
-	cwds, unplaced, err := src.Cwds(context.Background(), it, memOpener(files))
+	cwds, placement, err := src.Cwds(context.Background(), it, memOpener(files))
 	if err != nil {
 		t.Fatalf("Cwds() error = %v", err)
 	}
-	if unplaced {
-		t.Errorf("unplaced = true, want false")
+	if placement != source.Placed {
+		t.Errorf("placement = %v, want placed", placement)
 	}
 	want := []string{"/dir/one", "/dir/two", "/dir/four", "/dir/three"}
 	if !reflect.DeepEqual(cwds, want) {
@@ -408,36 +408,36 @@ func TestCwds(t *testing.T) {
 			`{"type":"user","cwd":"/dir/one","message":{"content":"ok"}}` + "\n" +
 			`{"type":"user","message":{"content":"missing cwd"}}` + "\n",
 	}
-	_, unplaced, err = src.Cwds(context.Background(), itemFromFiles("claude", "s2", missingFiles), memOpener(missingFiles))
+	_, placement, err = src.Cwds(context.Background(), itemFromFiles("claude", "s2", missingFiles), memOpener(missingFiles))
 	if err != nil {
 		t.Fatalf("Cwds(missing) error = %v", err)
 	}
-	if !unplaced {
-		t.Errorf("expected unplaced=true when a conversation record has no cwd")
+	if placement != source.Unplaced {
+		t.Errorf("expected placement=unplaced when a conversation record has no cwd, got %v", placement)
 	}
 
-	// No files at all -> unplaced=true.
-	_, unplaced, err = src.Cwds(context.Background(), source.Item{ID: core.SessionID{Source: "claude", Native: "empty"}}, memOpener(nil))
-	if err != nil || !unplaced {
-		t.Errorf("Cwds(empty) = (unplaced=%v, err=%v), want (true, nil)", unplaced, err)
+	// No files at all -> unplaced.
+	_, placement, err = src.Cwds(context.Background(), source.Item{ID: core.SessionID{Source: "claude", Native: "empty"}}, memOpener(nil))
+	if err != nil || placement != source.Unplaced {
+		t.Errorf("Cwds(empty) = (placement=%v, err=%v), want (unplaced, nil)", placement, err)
 	}
 
-	// Unreadable file -> unplaced=true and non-nil error.
+	// Unreadable file -> unplaced and non-nil error.
 	badIt := source.Item{ID: core.SessionID{Source: "claude", Native: "bad"}, Files: []source.File{{Rel: "p/bad.jsonl"}}}
-	_, unplaced, err = src.Cwds(context.Background(), badIt, memOpener(map[string]string{}))
-	if err == nil || !unplaced {
-		t.Errorf("Cwds(unreadable) = (unplaced=%v, err=%v), want (true, non-nil)", unplaced, err)
+	_, placement, err = src.Cwds(context.Background(), badIt, memOpener(map[string]string{}))
+	if err == nil || placement != source.Unplaced {
+		t.Errorf("Cwds(unreadable) = (placement=%v, err=%v), want (unplaced, non-nil)", placement, err)
 	}
 }
 
 func TestCwdsRequiresMainFile(t *testing.T) {
 	src := New("claude", "", false)
 	cases := []struct {
-		name         string
-		native       string
-		files        map[string]string
-		wantCwds     []string
-		wantUnplaced bool
+		name          string
+		native        string
+		files         map[string]string
+		wantCwds      []string
+		wantPlacement source.Placement
 	}{
 		{
 			name:   "subagent_only",
@@ -445,8 +445,8 @@ func TestCwdsRequiresMainFile(t *testing.T) {
 			files: map[string]string{
 				"p/s1/subagents/agent-a.jsonl": `{"type":"user","cwd":"/sub","message":{"content":"hi"}}` + "\n",
 			},
-			wantCwds:     []string{"/sub"},
-			wantUnplaced: true,
+			wantCwds:      []string{"/sub"},
+			wantPlacement: source.MainGone,
 		},
 		{
 			name:   "nested_same_basename_as_native",
@@ -455,8 +455,8 @@ func TestCwdsRequiresMainFile(t *testing.T) {
 				"p/s1/subagents/s1.jsonl": `{"type":"user","cwd":"/sub","message":{"content":"hi"}}` + "\n",
 				"p/s1/s1.jsonl":           `{"type":"user","cwd":"/nested","message":{"content":"hi"}}` + "\n",
 			},
-			wantCwds:     []string{"/nested", "/sub"},
-			wantUnplaced: true,
+			wantCwds:      []string{"/nested", "/sub"},
+			wantPlacement: source.MainGone,
 		},
 		{
 			name:   "gzip_main_and_subagent",
@@ -465,8 +465,8 @@ func TestCwdsRequiresMainFile(t *testing.T) {
 				"p/s1.jsonl.gz":                "gzbytes",
 				"p/s1/subagents/agent-a.jsonl": `{"type":"user","cwd":"/sub","message":{"content":"hi"}}` + "\n",
 			},
-			wantCwds:     []string{"/sub"},
-			wantUnplaced: true,
+			wantCwds:      []string{"/sub"},
+			wantPlacement: source.MainGone,
 		},
 		{
 			name:   "prev_only",
@@ -474,8 +474,8 @@ func TestCwdsRequiresMainFile(t *testing.T) {
 			files: map[string]string{
 				"p/s1.jsonl.prev-1": `{"type":"user","cwd":"/main","message":{"content":"old"}}` + "\n",
 			},
-			wantCwds:     []string{"/main"},
-			wantUnplaced: false,
+			wantCwds:      []string{"/main"},
+			wantPlacement: source.Placed,
 		},
 		{
 			name:   "prev_and_subagent",
@@ -484,8 +484,8 @@ func TestCwdsRequiresMainFile(t *testing.T) {
 				"p/s1.jsonl.prev-1":            `{"type":"user","cwd":"/main","message":{"content":"old"}}` + "\n",
 				"p/s1/subagents/agent-a.jsonl": `{"type":"user","cwd":"/sub","message":{"content":"sub"}}` + "\n",
 			},
-			wantCwds:     []string{"/main", "/sub"},
-			wantUnplaced: false,
+			wantCwds:      []string{"/main", "/sub"},
+			wantPlacement: source.Placed,
 		},
 		{
 			name:   "bare_main_and_prev",
@@ -494,8 +494,8 @@ func TestCwdsRequiresMainFile(t *testing.T) {
 				"s1.jsonl":        `{"type":"user","cwd":"/main","message":{"content":"hi"}}` + "\n",
 				"s1.jsonl.prev-2": `{"type":"user","cwd":"/old","message":{"content":"old"}}` + "\n",
 			},
-			wantCwds:     []string{"/main", "/old"},
-			wantUnplaced: false,
+			wantCwds:      []string{"/main", "/old"},
+			wantPlacement: source.Placed,
 		},
 		{
 			name:   "malformed_prev_suffix",
@@ -505,8 +505,8 @@ func TestCwdsRequiresMainFile(t *testing.T) {
 				"p/s1.jsonl.prev-1a":           `{"type":"user","cwd":"/bad2","message":{"content":"hi"}}` + "\n",
 				"p/s1/subagents/agent-a.jsonl": `{"type":"user","cwd":"/sub","message":{"content":"sub"}}` + "\n",
 			},
-			wantCwds:     []string{"/sub"},
-			wantUnplaced: true,
+			wantCwds:      []string{"/sub"},
+			wantPlacement: source.MainGone,
 		},
 		{
 			name:   "wrong_stem",
@@ -514,25 +514,61 @@ func TestCwdsRequiresMainFile(t *testing.T) {
 			files: map[string]string{
 				"p/other.jsonl": `{"type":"user","cwd":"/other","message":{"content":"hi"}}` + "\n",
 			},
-			wantCwds:     []string{"/other"},
-			wantUnplaced: true,
+			wantCwds:      []string{"/other"},
+			wantPlacement: source.MainGone,
+		},
+		{
+			name:   "main_gone_and_missing_cwd",
+			native: "s1",
+			files: map[string]string{
+				"p/s1/subagents/agent-a.jsonl": `{"type":"user","cwd":"/sub","message":{"content":"hi"}}` + "\n" +
+					`{"type":"user","message":{"content":"no cwd"}}` + "\n",
+			},
+			wantCwds:      []string{"/sub"},
+			wantPlacement: source.Unplaced,
+		},
+		{
+			name:   "main_gone_and_no_cwds",
+			native: "s1",
+			files: map[string]string{
+				"p/s1/subagents/agent-a.jsonl": `{"type":"progress"}` + "\n",
+			},
+			wantCwds:      nil,
+			wantPlacement: source.Unplaced,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			gotCwds, gotUnplaced, err := src.Cwds(context.Background(), itemFromFiles("claude", tc.native, tc.files), memOpener(tc.files))
+			gotCwds, gotPlacement, err := src.Cwds(context.Background(), itemFromFiles("claude", tc.native, tc.files), memOpener(tc.files))
 			if err != nil {
 				t.Fatalf("Cwds() error = %v", err)
 			}
-			if gotUnplaced != tc.wantUnplaced {
-				t.Errorf("unplaced = %v, want %v", gotUnplaced, tc.wantUnplaced)
+			if gotPlacement != tc.wantPlacement {
+				t.Errorf("placement = %v, want %v", gotPlacement, tc.wantPlacement)
 			}
 			if !reflect.DeepEqual(gotCwds, tc.wantCwds) {
 				t.Errorf("cwds = %v, want %v", gotCwds, tc.wantCwds)
 			}
 		})
 	}
+
+	t.Run("main_gone_and_unreadable_file", func(t *testing.T) {
+		it := source.Item{
+			ID: core.SessionID{Source: "claude", Native: "s1"},
+			Files: []source.File{
+				{Rel: "p/s1/subagents/agent-a.jsonl"},
+				{Rel: "p/s1/subagents/missing.jsonl"},
+			},
+		}
+		files := map[string]string{
+			"p/s1/subagents/agent-a.jsonl": `{"type":"user","cwd":"/sub","message":{"content":"hi"}}` + "\n",
+		}
+		gotCwds, gotPlacement, err := src.Cwds(context.Background(), it, memOpener(files))
+		if err == nil || gotPlacement != source.Unplaced {
+			t.Fatalf("Cwds(main gone + unreadable) = (%v, %v, %v), want unplaced and error", gotCwds, gotPlacement, err)
+		}
+	})
 }
 
 func TestListSecurityAndFiltering(t *testing.T) {
@@ -705,9 +741,9 @@ func TestLargeLine20MB(t *testing.T) {
 	src := New("claude", "", false)
 	it := itemFromFiles("claude", "big", files)
 
-	cwds, unplaced, err := src.Cwds(context.Background(), it, memOpener(files))
-	if err != nil || unplaced || !reflect.DeepEqual(cwds, []string{"/big"}) {
-		t.Fatalf("Cwds(20MB) = (%v, %v, %v), want ([/big], false, nil)", cwds, unplaced, err)
+	cwds, placement, err := src.Cwds(context.Background(), it, memOpener(files))
+	if err != nil || placement != source.Placed || !reflect.DeepEqual(cwds, []string{"/big"}) {
+		t.Fatalf("Cwds(20MB) = (%v, %v, %v), want ([/big], placed, nil)", cwds, placement, err)
 	}
 	sessions, err := src.Parse(context.Background(), it, memOpener(files))
 	if err != nil {

@@ -166,7 +166,7 @@ func TestLeftOutStaysWhenACopyIsDamaged(t *testing.T) {
 		}
 		cwds = append(cwds, c)
 	}
-	out, err := leaveout.Judge(context.Background(), h.data, cwds, false, leaveout.Markers(nil))
+	out, err := leaveout.Judge(context.Background(), h.data, cwds, source.Placed, leaveout.Markers(nil))
 	t.Logf("folders in the index: %d; left out: %v (%v); word stands in %v; key in %v", len(cwds), out, err, probeHold(t, h.data, "zebraquux"), probeHold(t, h.data, probeKey))
 	if !out {
 		t.Error("the left-out session is shown after the repair")

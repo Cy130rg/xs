@@ -47,10 +47,25 @@ func searchWriteHome(t *testing.T, home string, sessions []core.Session) {
 	}
 }
 
+func searchWriteSettings(t *testing.T, home string, sources []map[string]any) {
+	t.Helper()
+	dir := filepath.Join(home, ".config", "xs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir settings dir: %v", err)
+	}
+	data, err := json.MarshalIndent(map[string]any{"sources": sources}, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal settings: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), data, 0o600); err != nil {
+		t.Fatalf("write settings.json: %v", err)
+	}
+}
+
 func searchMkRoom(t *testing.T, base, name string, noscan bool) string {
 	t.Helper()
 	p := filepath.Join(base, name)
-	if err := os.MkdirAll(p, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(p, ".git"), 0o700); err != nil {
 		t.Fatalf("mkdir %s: %v", p, err)
 	}
 	if noscan {
@@ -104,6 +119,11 @@ func TestSearchCommand(t *testing.T) {
 	}
 
 	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	searchWriteSettings(t, home, []map[string]any{
+		{"name": "claude", "kind": "claude", "path": filepath.Join(base, "claude-src")},
+		{"name": "codex", "kind": "session-format", "path": filepath.Join(base, "codex-src"), "unattended": false},
+		{"name": "worker", "kind": "session-format", "path": filepath.Join(base, "worker-src"), "unattended": true, "hidden": true},
+	})
 	searchWriteHome(t, home, []core.Session{
 		{
 			ID: core.SessionID{Source: "claude", Native: "a1"}, Engine: "claude",
@@ -239,13 +259,13 @@ func TestSearchCommand(t *testing.T) {
 	if code != ExitOK || strings.Contains(out, "\x1b") {
 		t.Errorf("spoofed json = (%d, %q)", code, out)
 	}
-	// Workers marked untrusted in text and --json.
+	// Workers marked unattended in text and --json (with unattended and worker side by side).
 	code, out, _ = searchRun(ctx, "-W", "workerjob")
-	if code != ExitOK || !strings.Contains(out, "[UNTRUSTED WORKER]") {
+	if code != ExitOK || !strings.Contains(out, "[unattended]") {
 		t.Errorf("worker text = (%d, %q)", code, out)
 	}
 	code, out, _ = searchRun(ctx, "-W", "--json", "workerjob")
-	if code != ExitOK || !strings.Contains(out, `"untrusted": true`) {
+	if code != ExitOK || !strings.Contains(out, `"untrusted": true`) || !strings.Contains(out, `"unattended": true`) || !strings.Contains(out, `"worker": true`) {
 		t.Errorf("worker json = (%d, %q)", code, out)
 	}
 }
@@ -363,6 +383,10 @@ func TestSearchKindRoleToolSession(t *testing.T) {
 	beta := searchMkRoom(t, base, "beta", false)
 	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 
+	searchWriteSettings(t, home, []map[string]any{
+		{"name": "claude", "kind": "claude", "path": filepath.Join(base, "claude-src")},
+		{"name": "codex", "kind": "session-format", "path": filepath.Join(base, "codex-src"), "unattended": false},
+	})
 	searchWriteHome(t, home, []core.Session{
 		{
 			ID: core.SessionID{Source: "claude", Native: "conv-1"}, Engine: "claude",
@@ -373,7 +397,7 @@ func TestSearchKindRoleToolSession(t *testing.T) {
 				{Seq: 2, Time: t0.Add(2 * time.Minute), Role: core.RoleAssistant, Text: "quadtok assistant"},
 				{Seq: 3, Time: t0.Add(3 * time.Minute), Role: core.RoleToolCall, Tool: "Bash", Text: "quadtok call"},
 				{Seq: 4, Time: t0.Add(4 * time.Minute), Role: core.RoleToolResult, Tool: "Bash", Text: "quadtok result"},
-				{Seq: 5, Time: t0.Add(5 * time.Minute), Role: core.RoleHarness, Text: "quadtok harness"},
+				{Seq: 5, Time: t0.Add(5 * time.Minute), Role: core.RoleSystem, Text: "quadtok system"},
 			},
 		},
 		{
@@ -416,15 +440,18 @@ func TestSearchKindRoleToolSession(t *testing.T) {
 
 	t.Chdir(alpha)
 
-	// Help names all four options and valid kind/role values.
-	code, _, helpErr := searchRun(ctx, "-h")
-	if code != ExitOK {
-		t.Fatalf("search -h exit = %d, want 0", code)
+	// Help names all four options and valid kind/role values on stdout.
+	code, helpOut, helpErr := searchRun(ctx, "-h")
+	if code != ExitOK || helpErr != "" {
+		t.Fatalf("search -h exit = %d, stderr = %q, want 0 and empty stderr", code, helpErr)
 	}
-	for _, want := range []string{"-kind", "-role", "-tool", "-session", "conversation", "job", "subagent", "user", "assistant", "tool_call", "tool_result", "harness", "--role, --tool, --session, --since, or --until"} {
-		if !strings.Contains(helpErr, want) {
-			t.Errorf("search -h missing %q:\n%s", want, helpErr)
+	for _, want := range []string{"--kind", "--role", "--tool", "--session", "conversation", "job", "subagent", "user", "assistant", "tool_call", "tool_result", "system", "--role, --tool, --session, --since or --until"} {
+		if !strings.Contains(helpOut, want) {
+			t.Errorf("search -h missing %q:\n%s", want, helpOut)
 		}
+	}
+	if strings.Contains(helpOut, "harness") {
+		t.Errorf("search -h unexpectedly mentions harness:\n%s", helpOut)
 	}
 
 	// Filter flag without words lists matching newest turns.
@@ -446,10 +473,13 @@ func TestSearchKindRoleToolSession(t *testing.T) {
 	if code != ExitUsage {
 		t.Errorf("unknown role exit = %d, want 2", code)
 	}
-	for _, r := range []string{"user", "assistant", "tool_call", "tool_result", "harness"} {
+	for _, r := range []string{"user", "assistant", "tool_call", "tool_result", "system"} {
 		if !strings.Contains(errStr, r) {
 			t.Errorf("unknown role error %q missing %q", errStr, r)
 		}
+	}
+	if strings.Contains(errStr, "harness") {
+		t.Errorf("unknown role error %q unexpectedly mentions harness", errStr)
 	}
 
 	// Empty and whitespace values exit 2 for each option.
@@ -491,6 +521,16 @@ func TestSearchKindRoleToolSession(t *testing.T) {
 	}
 	if r := runJSON("--role", "tool_result", "quadtok"); r.Total != 2 {
 		t.Errorf("--role tool_result total = %d, want 2", r.Total)
+	}
+	for _, roleArg := range []string{"system", "harness"} {
+		r := runJSON("--role", roleArg, "quadtok")
+		if r.Total != 1 || r.Hits[0].Role != core.RoleSystem || r.Hits[0].Seq != 5 {
+			t.Errorf("--role %s with words got %+v, want 1 system hit at seq 5", roleArg, r)
+		}
+		rw := runJSON("--role", roleArg)
+		if rw.Total != 1 || rw.Hits[0].Role != core.RoleSystem || rw.Hits[0].Seq != 5 {
+			t.Errorf("--role %s without words got %+v, want 1 system hit at seq 5", roleArg, rw)
+		}
 	}
 	if r := runJSON("--tool", "bAsH", "quadtok"); r.Total != 2 {
 		t.Errorf("--tool bAsH total = %d, want 2", r.Total)
@@ -816,7 +856,7 @@ func TestSearchEmptyWorkerHint(t *testing.T) {
 
 	const (
 		missingWord = "nowheretoken"
-		wantWorker  = `xs: nothing found; -W searches only sources with "worker": true in the settings`
+		wantWorker  = `xs: nothing found; -W searches only sources with "unattended": true in the settings`
 		wantPlain   = "xs: nothing found"
 	)
 

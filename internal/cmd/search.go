@@ -28,27 +28,18 @@ func Search(ctx context.Context, io IO, args []string) int {
 	}
 	var f search.Filter
 	fs := flag.NewFlagSet("search", flag.ContinueOnError)
-	fs.SetOutput(io.Err)
 	if err := BindFilterFlags(fs, &f); err != nil {
 		return fail(ExitFail, "%v", err)
 	}
 	if err := bindSearchFilterFlags(fs, &f); err != nil {
 		return fail(ExitFail, "%v", err)
 	}
-	limit := fs.Int("limit", 20, "maximum hits to show")
-	asJSON := fs.Bool("json", false, "output JSON")
-	fs.Usage = func() {
-		_, _ = fmt.Fprintln(io.Err, "Usage: xs search [flags] [WORDS]")
-		_, _ = fmt.Fprintln(io.Err, "Without words, at least one of --role, --tool, --session, --since, or --until is required.")
-		printDefaults(fs)
-	}
+	limit := fs.Int("limit", 20, "`N` show up to N hits, not 20")
+	asJSON := fs.Bool("json", false, "for programs: JSON")
 
 	words, err := parseArgs(fs, args)
 	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return ExitOK
-		}
-		return ExitUsage
+		return flagResult(io, "search", fs, err)
 	}
 	joined := strings.Join(words, " ")
 	if len(words) == 0 {
@@ -103,9 +94,14 @@ func Search(ctx context.Context, io IO, args []string) int {
 		case res.Elsewhere > 0:
 			_, _ = fmt.Fprintf(io.Out, "xs: nothing here, %d %s in other folders; %s\n", res.Elsewhere, searchHitWord(res.Elsewhere), hint)
 		case f.Workers:
-			_, _ = fmt.Fprintln(io.Out, `xs: nothing found; -W searches only sources with "worker": true in the settings`)
+			_, _ = fmt.Fprintln(io.Out, `xs: nothing found; -W searches only sources with "unattended": true in the settings`)
+		case f.Source != "" && !f.HasSource(f.Source):
+			_, _ = fmt.Fprintf(io.Out, "xs: nothing found%s\n", unknownSourceSuffix(f.Source, f.SourceNames()))
 		default:
 			_, _ = fmt.Fprintln(io.Out, "xs: nothing found")
+		}
+		if len(res.Hidden) > 0 {
+			_, _ = fmt.Fprintln(io.Out, formatHiddenLine(res.Hidden, res.Elsewhere > 0))
 		}
 		return ExitFail
 	}
@@ -127,7 +123,45 @@ func Search(ctx context.Context, io IO, args []string) int {
 	if res.Elsewhere > 0 {
 		_, _ = fmt.Fprintf(io.Out, "xs: %d more %s in other folders; %s\n", res.Elsewhere, searchHitWord(res.Elsewhere), hint)
 	}
+	if len(res.Hidden) > 0 {
+		_, _ = fmt.Fprintln(io.Out, formatHiddenLine(res.Hidden, true))
+	}
 	return ExitOK
+}
+
+func formatHiddenLine(hidden []search.HiddenCount, hasOtherHits bool) string {
+	total := 0
+	parts := make([]string, len(hidden))
+	for i, h := range hidden {
+		total += h.Hits
+		parts[i] = fmt.Sprintf("--source %s (%d)", SanitizeLine(h.Source), h.Hits)
+	}
+	more := ""
+	if hasOtherHits {
+		more = " more"
+	}
+	var list string
+	switch len(parts) {
+	case 1:
+		list = parts[0]
+	case 2:
+		list = parts[0] + " or " + parts[1]
+	default:
+		list = strings.Join(parts[:len(parts)-1], ", ") + " or " + parts[len(parts)-1]
+	}
+	return fmt.Sprintf("xs: %d%s %s in hidden sources; add %s", total, more, searchHitWord(total), list)
+}
+
+func unknownSourceSuffix(name string, configured []string) string {
+	safe := SanitizeLine(name)
+	if len(configured) == 0 {
+		return fmt.Sprintf("; the settings name no source %q", safe)
+	}
+	clean := make([]string, len(configured))
+	for i, s := range configured {
+		clean[i] = SanitizeLine(s)
+	}
+	return fmt.Sprintf("; the settings name no source %q (they name %s)", safe, strings.Join(clean, ", "))
 }
 
 func hasWordlessFilter(f search.Filter) bool {

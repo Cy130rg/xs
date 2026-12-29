@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"xs/internal/rooms"
+	"xs/internal/source"
 )
 
 // MarkerName is the built-in file name that marks a folder as left out.
@@ -48,13 +49,14 @@ func validateMarkers(markers []string) ([]string, error) {
 	return out, nil
 }
 
-// Judge reports whether a session touching cwds (with unplaced indicating
-// unknown folders) must be left out. markers must be non-empty; the built-in
-// marker name always counts in addition to any names in markers. Unknown state,
-// unreadable folders, invalid or missing marker names, or a damaged list count
-// as left out. Judge never writes any file.
-func Judge(ctx context.Context, dataDir string, cwds []string, unplaced bool, markers []string) (bool, error) {
-	return judge(ctx, dataDir, cwds, unplaced, markers, os.Lstat)
+// Judge reports whether a session touching cwds (with placement indicating how
+// well its folders are known) must be left out. A source.MainGone session is
+// placed by cwds only while the left-out list is empty. markers must be
+// non-empty; the built-in marker name always counts in addition to any names in
+// markers. Unknown or invalid placement, unreadable folders, invalid or missing
+// marker names, or a damaged list count as left out. Judge never writes any file.
+func Judge(ctx context.Context, dataDir string, cwds []string, placement source.Placement, markers []string) (bool, error) {
+	return judge(ctx, dataDir, cwds, placement, markers, os.Lstat)
 }
 
 // Marked returns, for each folder in cwds kept out by a marker in markers (or
@@ -65,7 +67,7 @@ func Marked(cwds, markers []string) ([]string, error) {
 	return marked(cwds, markers, os.Lstat)
 }
 
-func judge(ctx context.Context, dataDir string, cwds []string, unplaced bool, markers []string, lstat statFunc) (bool, error) {
+func judge(ctx context.Context, dataDir string, cwds []string, placement source.Placement, markers []string, lstat statFunc) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return true, fmt.Errorf("leaveout judge: %w", err)
 	}
@@ -77,7 +79,16 @@ func judge(ctx context.Context, dataDir string, cwds []string, unplaced bool, ma
 	if err != nil {
 		return true, fmt.Errorf("leaveout judge: %w", err)
 	}
-	if unplaced || len(cwds) == 0 {
+	switch placement {
+	case source.Placed:
+	case source.MainGone:
+		if len(kept) > 0 {
+			return true, nil
+		}
+	default:
+		return true, nil
+	}
+	if len(cwds) == 0 {
 		return true, nil
 	}
 	for _, cwd := range cwds {

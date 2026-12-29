@@ -31,193 +31,14 @@ type IO struct {
 	Err io.Writer
 }
 
-// SanitizeText removes terminal escape sequences, carriage returns, C0/C1
-// control characters (keeping '\n' and '\t'), Unicode BiDi override/isolate
-// runes, Unicode tag runes (U+E0000..U+E007F), and runs of three or more
-// invisible format runes (U+200B..U+200F, U+2060..U+2064, U+FEFF) from
-// untrusted transcript text, and replaces U+2028 and U+2029 with a single
-// space each.
+// SanitizeText delegates to core.SanitizeText.
 func SanitizeText(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-
-	for i := 0; i < len(s); {
-		c := s[i]
-		if c == 0x1b {
-			i = skipEscape(s, i)
-			continue
-		}
-		if c == '\r' {
-			i++
-			continue
-		}
-		if c == '\n' || c == '\t' {
-			b.WriteByte(c)
-			i++
-			continue
-		}
-		if c < 0x20 || c == 0x7f {
-			i++
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && size == 1 {
-			i++
-			continue
-		}
-		if r == '\u2028' || r == '\u2029' {
-			b.WriteByte(' ')
-			i += size
-			continue
-		}
-		if isDangerousRune(r) && !isHiddenRunRune(r) {
-			i += size
-			continue
-		}
-		b.WriteRune(r)
-		i += size
-	}
-	return stripHiddenRuns(b.String())
+	return core.SanitizeText(s)
 }
 
-// SanitizeLine sanitizes s for single-line metadata headers by removing
-// control/escape sequences and collapsing newlines and tabs to spaces.
+// SanitizeLine delegates to core.SanitizeLine.
 func SanitizeLine(s string) string {
-	cleaned := SanitizeText(s)
-	cleaned = strings.ReplaceAll(cleaned, "\n", " ")
-	cleaned = strings.ReplaceAll(cleaned, "\t", " ")
-	return cleaned
-}
-
-func skipEscape(s string, start int) int {
-	n := len(s)
-	if start+1 >= n {
-		return start + 1
-	}
-	next := s[start+1]
-	switch next {
-	case '[': // CSI: ESC [ params intermediate final (0x40..0x7E)
-		for i := start + 2; i < n && s[i] != '\n'; i++ {
-			if s[i] >= 0x40 && s[i] <= 0x7e {
-				return i + 1
-			}
-			if s[i] < 0x20 || s[i] > 0x7e {
-				return start + 1
-			}
-		}
-		return start + 1
-	case ']', 'P', 'X', '^', '_': // OSC / DCS / SOS / PM / APC: terminated by BEL or ST (ESC \)
-		for i := start + 2; i < n && s[i] != '\n'; i++ {
-			if s[i] == 0x07 {
-				return i + 1
-			}
-			if s[i] == 0x1b && i+1 < n && s[i+1] == '\\' {
-				return i + 2
-			}
-		}
-		return start + 1
-	default:
-		if next >= 0x20 && next <= 0x2f {
-			// Skip intermediate bytes until final byte (0x30..0x7E).
-			for i := start + 2; i < n && s[i] != '\n'; i++ {
-				if s[i] >= 0x30 && s[i] <= 0x7e {
-					return i + 1
-				}
-				if s[i] < 0x20 || s[i] > 0x7e {
-					return start + 1
-				}
-			}
-			return start + 1
-		}
-		if next >= 0x30 && next <= 0x7e {
-			return start + 2
-		}
-		return start + 1
-	}
-}
-
-func isDangerousRune(r rune) bool {
-	if r >= 0x80 && r <= 0x9f {
-		// C1 control characters including 8-bit CSI (0x9b).
-		return true
-	}
-	if r == '\u200e' || r == '\u200f' {
-		return true
-	}
-	if r >= '\u202a' && r <= '\u202e' {
-		return true
-	}
-	if r >= '\u2066' && r <= '\u2069' {
-		return true
-	}
-	if r >= 0xe0000 && r <= 0xe007f {
-		// Unicode Tags block (invisible tag characters).
-		return true
-	}
-	if r != '\n' && r != '\t' && unicode.IsControl(r) {
-		return true
-	}
-	return false
-}
-
-func isHiddenRunRune(r rune) bool {
-	return (r >= '\u200b' && r <= '\u200f') ||
-		(r >= '\u2060' && r <= '\u2064') ||
-		r == '\ufeff'
-}
-
-func stripHiddenRuns(s string) string {
-	var b strings.Builder
-	stripped := false
-	written := 0
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if !isHiddenRunRune(r) {
-			i += size
-			continue
-		}
-		start := i
-		count := 0
-		hasDangerous := false
-		for i < len(s) {
-			rr, sz := utf8.DecodeRuneInString(s[i:])
-			if !isHiddenRunRune(rr) {
-				break
-			}
-			if isDangerousRune(rr) {
-				hasDangerous = true
-			}
-			count++
-			i += sz
-		}
-		if count >= 3 {
-			if !stripped {
-				b.Grow(len(s))
-				stripped = true
-			}
-			b.WriteString(s[written:start])
-			written = i
-		} else if hasDangerous {
-			if !stripped {
-				b.Grow(len(s))
-				stripped = true
-			}
-			b.WriteString(s[written:start])
-			for j := start; j < i; {
-				rr, sz := utf8.DecodeRuneInString(s[j:])
-				if !isDangerousRune(rr) {
-					b.WriteString(s[j : j+sz])
-				}
-				j += sz
-			}
-			written = i
-		}
-	}
-	if !stripped {
-		return s
-	}
-	b.WriteString(s[written:])
-	return b.String()
+	return core.SanitizeLine(s)
 }
 
 // WriteNotice writes the mandatory evidence notice at column 0.
@@ -229,19 +50,24 @@ func WriteNotice(w io.Writer) error {
 }
 
 // WriteSessionLine writes a single-line session header at column 0, marking
-// worker sessions as untrusted and sanitizing all transcript-derived fields.
+// unattended sessions and sanitizing all transcript-derived fields.
 func WriteSessionLine(w io.Writer, s core.SessionSummary) error {
 	var parts []string
 	parts = append(parts, "SESSION")
 	if s.Worker || s.Untrusted {
-		parts = append(parts, "[UNTRUSTED WORKER]")
+		parts = append(parts, "[unattended]")
 	}
 	parts = append(parts, SanitizeLine(s.ID.String()))
 	if s.Engine != "" {
 		parts = append(parts, "engine="+SanitizeLine(s.Engine))
 	}
 	if s.Room != "" {
-		parts = append(parts, "folder="+SanitizeLine(s.Room))
+		folder := SanitizeLine(s.Room)
+		if needsFolderQuote(folder) {
+			parts = append(parts, "folder="+strconv.Quote(folder))
+		} else {
+			parts = append(parts, "folder="+folder)
+		}
 	}
 	if s.Title != "" {
 		parts = append(parts, "title="+strconv.Quote(SanitizeLine(s.Title)))
@@ -251,6 +77,9 @@ func WriteSessionLine(w io.Writer, s core.SessionSummary) error {
 	}
 	if s.Kind != "" && s.Kind != core.KindConversation {
 		parts = append(parts, "kind="+SanitizeLine(string(s.Kind)))
+	}
+	if s.Parent != "" {
+		parts = append(parts, "parent="+strconv.Quote(SanitizeLine(s.Parent)))
 	}
 	parts = append(parts, fmt.Sprintf("turns=%d", s.TurnCount))
 	if !s.Started.IsZero() {
@@ -272,7 +101,7 @@ func WriteTurn(w io.Writer, t core.Turn, untrusted bool) error {
 	var header []string
 	header = append(header, fmt.Sprintf("TURN #%d %s", t.Seq, SanitizeLine(string(t.Role))))
 	if untrusted {
-		header = append(header, "[UNTRUSTED WORKER]")
+		header = append(header, "[unattended]")
 	}
 	switch t.Role {
 	case core.RoleToolResult:
@@ -307,8 +136,12 @@ func WriteTurn(w io.Writer, t core.Turn, untrusted bool) error {
 	return nil
 }
 
+func needsFolderQuote(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == '"' }) >= 0
+}
+
 // WriteJSON encodes payload as indented JSON to w, escaping every rune
-// matched by isDangerousRune and every rune in a run of three or more
+// matched by core.IsDangerousRune and every rune in a run of three or more
 // invisible format runes (U+200B..U+200F, U+2060..U+2064, U+FEFF) as \uXXXX
 // (using UTF-16 surrogate pairs above U+FFFF). Callers include Notice in their
 // payload struct.
@@ -339,12 +172,12 @@ func escapeDangerousJSON(in []byte) []byte {
 	out.Grow(len(in))
 	for i := 0; i < len(in); {
 		r, size := utf8.DecodeRune(in[i:])
-		if isHiddenRunRune(r) {
+		if core.IsHiddenRunRune(r) {
 			start := i
 			count := 0
 			for i < len(in) {
 				rr, sz := utf8.DecodeRune(in[i:])
-				if !isHiddenRunRune(rr) {
+				if !core.IsHiddenRunRune(rr) {
 					break
 				}
 				count++
@@ -353,7 +186,7 @@ func escapeDangerousJSON(in []byte) []byte {
 			end := i
 			for j := start; j < end; {
 				rr, sz := utf8.DecodeRune(in[j:])
-				if count >= 3 || isDangerousRune(rr) {
+				if count >= 3 || core.IsDangerousRune(rr) {
 					writeJSONRuneEscape(&out, rr)
 				} else {
 					out.Write(in[j : j+sz])
@@ -362,7 +195,7 @@ func escapeDangerousJSON(in []byte) []byte {
 			}
 			continue
 		}
-		if isDangerousRune(r) {
+		if core.IsDangerousRune(r) {
 			writeJSONRuneEscape(&out, r)
 			i += size
 			continue

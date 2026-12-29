@@ -144,7 +144,7 @@ func TestFolderWordingNoLegacyWord(t *testing.T) {
 	dupA := filepath.Join(base, "one", "dup")
 	dupB := filepath.Join(base, "two", "dup")
 	for _, d := range []string{alpha, empty, dupA, dupB} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(d, ".git"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -598,4 +598,229 @@ func TestFolderPathCoversSubfolders(t *testing.T) {
 	if strings.Contains(out, "s-a") {
 		t.Errorf("after leave-out work/a: output leaked s-a:\n%s", out)
 	}
+}
+
+func TestOutsideProjectAndTildeFolder(t *testing.T) {
+	bin := buildXSBinary(t)
+	home, settingsDir, _, env := newXSEnv(t)
+	claudeDir := filepath.Join(t.TempDir(), "claude-projects")
+
+	repo := filepath.Join(home, "repo")
+	repoSub := filepath.Join(repo, "sub")
+	plain := filepath.Join(home, "plain")
+	plainSub := filepath.Join(plain, "sub")
+	markedRoot := filepath.Join(home, "spaces")
+	marked := filepath.Join(markedRoot, "desk")
+	markedSub := filepath.Join(marked, "sub")
+	leftOut := filepath.Join(home, "secret")
+
+	for _, d := range []string{filepath.Join(repo, ".git"), repoSub, plainSub, markedSub, leftOut} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(marked, "PROJECT.md"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	writeClaudeTurn(t, claudeDir, "repo", "s-repo", repoSub, "2026-12-20T10:00:00Z", "projectbeacon repo")
+	writeClaudeTurn(t, claudeDir, "plain", "s-plain", plain, "2026-12-20T10:01:00Z", "projectbeacon plain")
+	writeClaudeTurn(t, claudeDir, "plainsub", "s-plainsub", plainSub, "2026-12-20T10:02:00Z", "projectbeacon plainsub")
+	writeClaudeTurn(t, claudeDir, "marked", "s-marked", markedSub, "2026-12-20T10:03:00Z", "projectbeacon marked")
+	writeClaudeTurn(t, claudeDir, "secret", "s-secret", leftOut, "2026-12-20T10:04:00Z", "secretvaultword projectbeacon secret")
+
+	writeSettingsDoc(t, settingsDir, map[string]any{
+		"sources": []map[string]any{
+			{"name": "claude", "kind": "claude", "path": claudeDir, "worker": false},
+		},
+		"folder_markers": []map[string]any{
+			{"root": markedRoot, "marker": "PROJECT.md"},
+		},
+	})
+	if out, stderr, code := runXSWithInput(t, bin, env, home, "", "collect"); code != 0 {
+		t.Fatalf("collect failed: code=%d out=%q err=%q", code, out, stderr)
+	}
+	if out, stderr, code := runXSWithInput(t, bin, env, home, "", "leave-out", leftOut); code != 0 {
+		t.Fatalf("leave-out failed: code=%d out=%q err=%q", code, out, stderr)
+	}
+
+	decodeFind := func(label, raw string) jsonFindResult {
+		t.Helper()
+		var fr jsonFindResult
+		if err := json.Unmarshal([]byte(raw), &fr); err != nil {
+			t.Fatalf("%s invalid find JSON: %v\n%s", label, err, raw)
+		}
+		return fr
+	}
+	decodeRecentIDs := func(label, raw string) []string {
+		t.Helper()
+		var rr struct {
+			Sessions []jsonSessionSummary `json:"sessions"`
+		}
+		if err := json.Unmarshal([]byte(raw), &rr); err != nil {
+			t.Fatalf("%s invalid recent JSON: %v\n%s", label, err, raw)
+		}
+		ids := make([]string, len(rr.Sessions))
+		for i, s := range rr.Sessions {
+			ids[i] = s.ID.Native
+		}
+		return ids
+	}
+
+	// Done when #2: outside a project (home and plain), search and recent match -A.
+	for _, tc := range []struct {
+		name string
+		dir  string
+	}{
+		{"home", home},
+		{"plain", plain},
+	} {
+		t.Run("outside_"+tc.name, func(t *testing.T) {
+			for _, sub := range [][]string{
+				{"projectbeacon"},
+				{"projectbeacon", "--json"},
+				{"recent"},
+				{"recent", "--json"},
+			} {
+				defOut, defErr, defCode := runXSWithInput(t, bin, env, tc.dir, "", sub...)
+				allOut, allErr, allCode := runXSWithInput(t, bin, env, tc.dir, "", append(append([]string{}, sub...), "-A")...)
+				if defCode != 0 || defCode != allCode || defOut != allOut || defErr != allErr {
+					t.Errorf("%v mismatch:\ndef=(%d, %q, %q)\nall=(%d, %q, %q)", sub, defCode, defOut, defErr, allCode, allOut, allErr)
+				}
+				if strings.Contains(defOut, "other folders") || strings.Contains(defOut, "s-secret") {
+					t.Errorf("%v leaked other-folders hint or left-out session:\n%s", sub, defOut)
+				}
+			}
+			out, _, _ := runXSWithInput(t, bin, env, tc.dir, "", "projectbeacon", "--json")
+			if fr := decodeFind(tc.name+" search", out); fr.Total != 4 || fr.Elsewhere != 0 {
+				t.Errorf("%s search Total=%d Elsewhere=%d, want 4 and 0", tc.name, fr.Total, fr.Elsewhere)
+			}
+			rOut, _, _ := runXSWithInput(t, bin, env, tc.dir, "", "recent", "--json")
+			if ids := decodeRecentIDs(tc.name+" recent", rOut); len(ids) != 4 {
+				t.Errorf("%s recent ids=%v, want 4 sessions", tc.name, ids)
+			}
+		})
+	}
+
+	// Done when #2: inside a repository subfolder and inside a marked folder subfolder,
+	// search and recent cover only that project and count the rest as elsewhere.
+	for _, tc := range []struct {
+		name   string
+		dir    string
+		wantID string
+	}{
+		{"repo_sub", repoSub, "s-repo"},
+		{"marked_sub", markedSub, "s-marked"},
+	} {
+		t.Run("inside_"+tc.name, func(t *testing.T) {
+			out, stderr, code := runXSWithInput(t, bin, env, tc.dir, "", "projectbeacon")
+			if code != 0 || !strings.Contains(out, tc.wantID) || !strings.Contains(out, "xs: 3 more hits in other folders; add -A") {
+				t.Errorf("search text = (%d, %q, %q), want %s and 3 more hits elsewhere", code, out, stderr, tc.wantID)
+			}
+			jOut, jErr, jCode := runXSWithInput(t, bin, env, tc.dir, "", "projectbeacon", "--json")
+			if jCode != 0 {
+				t.Fatalf("search json = (%d, %q, %q)", jCode, jOut, jErr)
+			}
+			fr := decodeFind(tc.name+" search", jOut)
+			if fr.Total != 1 || fr.Elsewhere != 3 || len(fr.Hits) != 1 || fr.Hits[0].Session.ID.Native != tc.wantID {
+				t.Errorf("search json = Total:%d Elsewhere:%d Hits:%+v, want 1/3/%s", fr.Total, fr.Elsewhere, fr.Hits, tc.wantID)
+			}
+			rOut, rErr, rCode := runXSWithInput(t, bin, env, tc.dir, "", "recent")
+			if rCode != 0 || !strings.Contains(rOut, tc.wantID) || strings.Contains(rOut, "s-plain") || strings.Contains(rOut, "s-secret") {
+				t.Errorf("recent text = (%d, %q, %q), want only %s", rCode, rOut, rErr, tc.wantID)
+			}
+			rjOut, rjErr, rjCode := runXSWithInput(t, bin, env, tc.dir, "", "recent", "--json")
+			if rjCode != 0 {
+				t.Fatalf("recent json = (%d, %q, %q)", rjCode, rjOut, rjErr)
+			}
+			if ids := decodeRecentIDs(tc.name+" recent", rjOut); len(ids) != 1 || ids[0] != tc.wantID {
+				t.Errorf("recent json ids=%v, want [%s]", ids, tc.wantID)
+			}
+		})
+	}
+
+	// Done when #3: from plain, --folder . gives plain and plain/sub and no others.
+	t.Run("dot_folder_in_plain", func(t *testing.T) {
+		out, stderr, code := runXSWithInput(t, bin, env, plain, "", "--folder", ".", "projectbeacon")
+		if code != 0 || !strings.Contains(out, "s-plain") || !strings.Contains(out, "s-plainsub") || strings.Contains(out, "s-repo") || strings.Contains(out, "s-marked") || strings.Contains(out, "s-secret") {
+			t.Errorf("search --folder . = (%d, %q, %q)", code, out, stderr)
+		}
+		jOut, jErr, jCode := runXSWithInput(t, bin, env, plain, "", "--folder", ".", "projectbeacon", "--json")
+		if jCode != 0 {
+			t.Fatalf("search --folder . json = (%d, %q, %q)", jCode, jOut, jErr)
+		}
+		fr := decodeFind("dot search", jOut)
+		if fr.Total != 2 || fr.Elsewhere != 2 {
+			t.Errorf("search --folder . json Total=%d Elsewhere=%d, want 2 and 2", fr.Total, fr.Elsewhere)
+		}
+		rOut, rErr, rCode := runXSWithInput(t, bin, env, plain, "", "recent", "--folder", ".", "--json")
+		if rCode != 0 {
+			t.Fatalf("recent --folder . json = (%d, %q, %q)", rCode, rOut, rErr)
+		}
+		ids := decodeRecentIDs("dot recent", rOut)
+		if len(ids) != 2 || !strings.Contains(rOut, "s-plain") || !strings.Contains(rOut, "s-plainsub") {
+			t.Errorf("recent --folder . json ids=%v, want [s-plainsub, s-plain]", ids)
+		}
+	})
+
+	// Done when #4: a word only in a left-out folder matches a nonexistent word
+	// from both home and the left-out folder itself.
+	for _, tc := range []struct {
+		name string
+		dir  string
+	}{
+		{"from_home", home},
+		{"from_leftout", leftOut},
+	} {
+		t.Run("leftout_"+tc.name, func(t *testing.T) {
+			for _, extra := range [][]string{nil, {"--json"}} {
+				sOut, sErr, sCode := runXSWithInput(t, bin, env, tc.dir, "", append([]string{"secretvaultword"}, extra...)...)
+				nOut, nErr, nCode := runXSWithInput(t, bin, env, tc.dir, "", append([]string{"nowheretokenxyz"}, extra...)...)
+				if sCode != 1 || sCode != nCode || sOut != nOut || sErr != nErr {
+					t.Errorf("%v mismatch:\nsecret=(%d, %q, %q)\nnowhere=(%d, %q, %q)", extra, sCode, sOut, sErr, nCode, nOut, nErr)
+				}
+				if strings.Contains(sOut+sErr, "s-secret") || strings.Contains(sOut+sErr, "secretvaultword") {
+					t.Errorf("%v leaked left-out data: out=%q err=%q", extra, sOut, sErr)
+				}
+			}
+			// Common word from left-out folder still matches -A without leaking s-secret.
+			pOut, pErr, pCode := runXSWithInput(t, bin, env, tc.dir, "", "projectbeacon")
+			aOut, aErr, aCode := runXSWithInput(t, bin, env, tc.dir, "", "projectbeacon", "-A")
+			if pCode != 0 || pCode != aCode || pOut != aOut || pErr != aErr || strings.Contains(pOut, "s-secret") {
+				t.Errorf("common word mismatch or leak: got=(%d, %q, %q) all=(%d, %q, %q)", pCode, pOut, pErr, aCode, aOut, aErr)
+			}
+		})
+	}
+
+	// Done when #5: from inside the repository, --folder=~/plain matches --folder <plain>
+	// in search, recent, and show; --folder=~/plain with --room <plain> succeeds.
+	t.Run("tilde_folder_from_repo", func(t *testing.T) {
+		commands := [][]string{
+			{"projectbeacon"},
+			{"projectbeacon", "--json"},
+			{"recent"},
+			{"recent", "--json"},
+			{"show", "claude:s-plain"},
+			{"show", "claude:s-plain", "--json"},
+		}
+		for _, sub := range commands {
+			fullOut, fullErr, fullCode := runXSWithInput(t, bin, env, repo, "", append(append([]string{}, sub...), "--folder", plain)...)
+			eqOut, eqErr, eqCode := runXSWithInput(t, bin, env, repo, "", append(append([]string{}, sub...), "--folder=~/plain")...)
+			sepOut, sepErr, sepCode := runXSWithInput(t, bin, env, repo, "", append(append([]string{}, sub...), "--folder", "~/plain")...)
+			bothOut, bothErr, bothCode := runXSWithInput(t, bin, env, repo, "", append(append([]string{}, sub...), "--folder=~/plain", "--room", plain)...)
+			if fullCode != 0 || eqCode != 0 || sepCode != 0 || bothCode != 0 {
+				t.Errorf("%v codes: full=%d eq=%d sep=%d both=%d (errs: %q / %q / %q / %q)",
+					sub, fullCode, eqCode, sepCode, bothCode, fullErr, eqErr, sepErr, bothErr)
+			}
+			if fullOut != eqOut || fullOut != sepOut || fullOut != bothOut || fullErr != eqErr || fullErr != sepErr || fullErr != bothErr {
+				t.Errorf("%v outputs differ:\nfull=%q\neq=%q\nsep=%q\nboth=%q", sub, fullOut, eqOut, sepOut, bothOut)
+			}
+		}
+		// --folder=~ equals --folder <home>.
+		hFullOut, hFullErr, hFullCode := runXSWithInput(t, bin, env, repo, "", "--folder", home, "projectbeacon", "--json")
+		hTildeOut, hTildeErr, hTildeCode := runXSWithInput(t, bin, env, repo, "", "--folder=~", "projectbeacon", "--json")
+		if hFullCode != 0 || hTildeCode != 0 || hFullOut != hTildeOut || hFullErr != hTildeErr {
+			t.Errorf("--folder=~ mismatch: full=(%d,%q,%q) tilde=(%d,%q,%q)", hFullCode, hFullOut, hFullErr, hTildeCode, hTildeOut, hTildeErr)
+		}
+	})
 }

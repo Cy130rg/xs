@@ -149,3 +149,50 @@ func TestRemoveSessionCascadeAndIsolation(t *testing.T) {
 		"SubRemoveTitle", "SubRemoveToken",
 	)
 }
+
+func TestRemoveSessionKeepsSameSourceNonSubagent(t *testing.T) {
+	db, held, _ := openTestDB(t)
+	ctx := context.Background()
+	ts := time.Date(2026, 5, 2, 10, 0, 0, 0, time.UTC)
+
+	parent := core.Session{
+		ID: core.SessionID{Source: "runs", Native: "parent"}, Engine: "e",
+		Cwd: "/w", Cwds: []string{"/w"}, Kind: core.KindConversation,
+		Turns: []core.Turn{{Seq: 1, Time: ts, Role: core.RoleUser, Text: "parent"}},
+	}
+	sub := core.Session{
+		ID: core.SessionID{Source: "runs", Native: "sub"}, Engine: "e",
+		Parent: parent.ID.String(), Cwd: "/w", Cwds: []string{"/w"}, Kind: core.KindSubagent,
+		Turns: []core.Turn{{Seq: 1, Time: ts, Role: core.RoleUser, Text: "sub"}},
+	}
+	job := core.Session{
+		ID: core.SessionID{Source: "runs", Native: "job"}, Engine: "e",
+		Parent: parent.ID.String(), Cwd: "/w", Cwds: []string{"/w"}, Kind: core.KindJob,
+		Turns: []core.Turn{{Seq: 1, Time: ts, Role: core.RoleUser, Text: "job"}},
+	}
+	conv := core.Session{
+		ID: core.SessionID{Source: "runs", Native: "conv"}, Engine: "e",
+		Parent: parent.ID.String(), Cwd: "/w", Cwds: []string{"/w"}, Kind: core.KindConversation,
+		Turns: []core.Turn{{Seq: 1, Time: ts, Role: core.RoleUser, Text: "conv"}},
+	}
+	for _, s := range []core.Session{parent, sub, job, conv} {
+		if err := db.WriteSession(ctx, held, s); err != nil {
+			t.Fatalf("WriteSession(%s): %v", s.ID, err)
+		}
+	}
+	if err := db.RemoveSession(ctx, held, parent.ID); err != nil {
+		t.Fatalf("RemoveSession: %v", err)
+	}
+	for _, gone := range []core.SessionID{parent.ID, sub.ID} {
+		var n int
+		if err := db.SQL().QueryRow(`SELECT count(*) FROM sessions WHERE id = ?`, gone.String()).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s count = %d (err=%v), want 0", gone, n, err)
+		}
+	}
+	for _, keep := range []core.SessionID{job.ID, conv.ID} {
+		var n int
+		if err := db.SQL().QueryRow(`SELECT count(*) FROM sessions WHERE id = ?`, keep.String()).Scan(&n); err != nil || n != 1 {
+			t.Errorf("%s count = %d (err=%v), want 1", keep, n, err)
+		}
+	}
+}

@@ -3,6 +3,9 @@ package cmd
 import (
 	"flag"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -10,6 +13,20 @@ import (
 	"xs/internal/core"
 	"xs/internal/search"
 )
+
+func expandHome(v string) (string, error) {
+	if v != "~" && !strings.HasPrefix(v, "~/") {
+		return v, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home directory: %w", err)
+	}
+	if v == "~" {
+		return filepath.Clean(home), nil
+	}
+	return filepath.Join(home, v[2:]), nil
+}
 
 var filterNow = time.Now
 
@@ -25,9 +42,8 @@ func nonEmptyFlag(name string, dst *string) func(string) error {
 
 // BindFilterFlags registers the filter flags shared by search, recent, and show.
 // It does not call f.Validate because flags have not been parsed yet.
-// It replaces fs.Usage so help output omits flags with empty usage text (hiding
-// silent aliases such as --room); callers that want a custom usage header must
-// assign fs.Usage after calling BindFilterFlags and call printDefaults(fs).
+// It silences fs with quietFlags: flagResult prints the help, without flags whose
+// usage text is empty (silent aliases such as --room), and says what was wrong.
 func BindFilterFlags(fs *flag.FlagSet, f *search.Filter) error {
 	if fs == nil || f == nil {
 		return fmt.Errorf("bind filter flags: nil flag set or filter")
@@ -52,6 +68,10 @@ func BindFilterFlags(fs *flag.FlagSet, f *search.Filter) error {
 			if strings.TrimSpace(v) == "" {
 				return fmt.Errorf("folder cannot be empty")
 			}
+			var err error
+			if v, err = expandHome(v); err != nil {
+				return err
+			}
 			if *otherSet && *otherVal != v {
 				return fmt.Errorf("folder given twice with different values (%q and %q)", *otherVal, v)
 			}
@@ -61,59 +81,39 @@ func BindFilterFlags(fs *flag.FlagSet, f *search.Filter) error {
 			return nil
 		})
 	}
-	bindFolder("folder", "filter by folder name or path", &folderVal, &folderSet, &roomVal, &roomSet)
+	bindFolder("folder", "`DIR` one other folder, by name, or by path with the folders below it", &folderVal, &folderSet, &roomVal, &roomSet)
 	bindFolder("room", "", &roomVal, &roomSet, &folderVal, &folderSet)
-	fs.BoolVar(&f.AllRooms, "A", false, "search all folders")
-	fs.BoolVar(&f.AllRooms, "all", false, "search all folders")
-	fs.Func("engine", "filter by engine name", nonEmptyFlag("engine", &f.Engine))
-	fs.Func("model", "filter by model name", nonEmptyFlag("model", &f.Model))
-	bindWhen("since", "include items at or after time", false, &f.Since)
-	bindWhen("until", "include items before time", true, &f.Until)
-	fs.BoolVar(&f.Workers, "W", false, "show only worker sessions")
-	fs.BoolVar(&f.Workers, "worker", false, "show only worker sessions")
-	fs.Usage = func() {
-		_, _ = fmt.Fprintf(fs.Output(), "Usage of %s:\n", fs.Name())
-		printDefaults(fs)
-	}
+	fs.BoolVar(&f.AllRooms, "A", false, "all folders, not only the project you are in")
+	fs.BoolVar(&f.AllRooms, "all", false, "")
+	fs.Func("engine", "`NAME` only one tool, such as claude, agy or grok", nonEmptyFlag("engine", &f.Engine))
+	fs.Func("model", "`NAME` only sessions with this model, such as opus", nonEmptyFlag("model", &f.Model))
+	fs.Func("source", "`NAME` only this source, also if it is hidden", nonEmptyFlag("source", &f.Source))
+	bindWhen("since", "`WHEN` not older than 30m, 12h, 3d, 2w or 2026-04-01", false, &f.Since)
+	bindWhen("until", "`WHEN` not newer; a date counts to the end of that day", true, &f.Until)
+	fs.BoolVar(&f.Workers, "W", false, "")
+	fs.BoolVar(&f.Workers, "worker", false, "")
+	quietFlags(fs)
 	return nil
 }
 
-// printDefaults prints flag help like flag.FlagSet.PrintDefaults, omitting
-// flags whose usage text is empty.
-func printDefaults(fs *flag.FlagSet) {
-	w := fs.Output()
+// printDefaults prints one line per flag, "  --since WHEN     text", with the
+// word in backquotes that the usage text starts with as the value, and leaves out flags without usage text.
+func printDefaults(w io.Writer, fs *flag.FlagSet) {
 	fs.VisitAll(func(fl *flag.Flag) {
 		if fl.Usage == "" {
 			return
 		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "  -%s", fl.Name)
-		name, usage := flag.UnquoteUsage(fl)
-		if len(name) > 0 {
-			b.WriteByte(' ')
-			b.WriteString(name)
+		value, usage := "", fl.Usage
+		if rest, ok := strings.CutPrefix(fl.Usage, "`"); ok {
+			value, usage, _ = strings.Cut(rest, "` ")
+			value = " " + value
 		}
-		if b.Len() <= 4 {
-			b.WriteByte('\t')
-		} else {
-			b.WriteString("\n    \t")
+		name := dashes(fl.Name)
+		if fl.Name == "A" {
+			name = "-A, --all"
 		}
-		b.WriteString(strings.ReplaceAll(usage, "\n", "\n    \t"))
-		if !isZeroValue(fl, fl.DefValue) {
-			if fl.Value != nil {
-				fmt.Fprintf(&b, " (default %v)", fl.DefValue)
-			}
-		}
-		_, _ = fmt.Fprintln(w, b.String())
+		_, _ = fmt.Fprintf(w, "  %-15s  %s\n", name+value, usage)
 	})
-}
-
-func isZeroValue(fl *flag.Flag, value string) bool {
-	switch value {
-	case "", "0", "false", "0s":
-		return true
-	}
-	return false
 }
 
 // bindKindFlag registers --kind on commands that accept it (search and recent).
@@ -122,7 +122,7 @@ func bindKindFlag(fs *flag.FlagSet, f *search.Filter) error {
 	if fs == nil || f == nil {
 		return fmt.Errorf("bind kind flag: nil flag set or filter")
 	}
-	usage := fmt.Sprintf("filter by session kind (%s, %s, %s)", core.KindConversation, core.KindJob, core.KindSubagent)
+	usage := fmt.Sprintf("`KIND` only sessions of this kind: %s, %s or %s", core.KindConversation, core.KindJob, core.KindSubagent)
 	fs.Func("kind", usage, func(v string) error {
 		if strings.TrimSpace(v) == "" {
 			return fmt.Errorf("kind cannot be empty")
@@ -142,17 +142,17 @@ func bindSearchFilterFlags(fs *flag.FlagSet, f *search.Filter) error {
 	if err := bindKindFlag(fs, f); err != nil {
 		return err
 	}
-	roleUsage := fmt.Sprintf("filter by turn role (%s, %s, %s, %s, %s)",
-		core.RoleUser, core.RoleAssistant, core.RoleToolCall, core.RoleToolResult, core.RoleHarness)
+	roleUsage := fmt.Sprintf("`ROLE` only turns of this role: %s, %s, %s, %s or %s",
+		core.RoleUser, core.RoleAssistant, core.RoleToolCall, core.RoleToolResult, core.RoleSystem)
 	fs.Func("role", roleUsage, func(v string) error {
 		if strings.TrimSpace(v) == "" {
 			return fmt.Errorf("role cannot be empty")
 		}
-		f.Role = core.Role(v)
+		f.Role = core.ParseRole(v)
 		return nil
 	})
-	fs.Func("tool", "filter by tool name", nonEmptyFlag("tool", &f.Tool))
-	fs.Func("session", "filter by session ID or prefix", nonEmptyFlag("session", &f.Session))
+	fs.Func("tool", "`NAME` only turns of this tool, such as Bash", nonEmptyFlag("tool", &f.Tool))
+	fs.Func("session", "`ID` only this session; the beginning is enough", nonEmptyFlag("session", &f.Session))
 	return nil
 }
 

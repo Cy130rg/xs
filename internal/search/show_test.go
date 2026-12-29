@@ -338,3 +338,37 @@ func TestShowLeftOut(t *testing.T) {
 		t.Error("expected error for damaged left-out.json")
 	}
 }
+
+func TestShowLegacyHarnessRole(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	room := t.TempDir()
+	t0 := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+
+	db := openTestIndex(t, []core.Session{{
+		ID: core.SessionID{Source: "claude", Native: "legacy-show"}, Engine: "claude",
+		Room: room, Cwd: room, Cwds: []string{room}, Kind: core.KindConversation,
+		Finished: true, Started: t0, Ended: t0.Add(time.Minute),
+		Turns: []core.Turn{
+			{Seq: 1, Time: t0, Role: core.RoleSystem, Text: "old stored system note"},
+			{Seq: 2, Time: t0.Add(time.Second), Role: core.RoleUser, Text: "follow-up"},
+		},
+	}})
+	if _, err := db.SQL().Exec(`UPDATE turns SET role = 'harness' WHERE session_id = 'claude:legacy-show' AND seq = 1`); err != nil {
+		t.Fatalf("update legacy role: %v", err)
+	}
+
+	res, err := Show(ctx, db, dataDir, "claude:legacy-show", Filter{AllRooms: true}, leaveout.Markers(nil))
+	if err != nil {
+		t.Fatalf("Show() error = %v", err)
+	}
+	if res.Session == nil || len(res.Session.Turns) != 2 {
+		t.Fatalf("unexpected Show result: %+v", res)
+	}
+	if res.Session.Turns[0].Role != core.RoleSystem {
+		t.Errorf("turn 1 role = %q, want %q", res.Session.Turns[0].Role, core.RoleSystem)
+	}
+	if res.Session.Turns[1].Role != core.RoleUser {
+		t.Errorf("turn 2 role = %q, want %q", res.Session.Turns[1].Role, core.RoleUser)
+	}
+}
