@@ -37,7 +37,9 @@ Then set it up:
 xs setup
 ```
 
-It asks before it changes anything. At the end it offers to tell your AI about `xs`. Say yes.
+It asks before it changes anything. At the end it asks whether to tell your AI about `xs`. **Say yes, or your AI won't know that it can search.** It adds a few lines to your AI's instructions file, such as `~/.claude/CLAUDE.md`.
+
+If you said no, run `xs setup` again, or [add the lines yourself](docs/install.md#tell-your-ai-about-xs).
 
 ![Three questions about past work, each answered by one xs search in a terminal.](docs/xs.gif)
 
@@ -65,7 +67,7 @@ xs show ID:SEQ        read a hit
 
 To read how it works, to contribute, or to port it to another system, start [on GitHub](https://github.com/Cy130rg/xs/blob/main/CONTRIBUTING.md).
 
-All our tools are on [cy130rg.com](https://cy130rg.com). If you have a question, ask it in the [xs Q&A](https://github.com/orgs/Cy130rg/discussions/categories/xs-q-a). Report bugs under [issues](https://github.com/Cy130rg/xs/issues). If you find a security problem, [report it privately](https://github.com/Cy130rg/xs/security/advisories/new).
+All our tools are on [cy130rg.com](https://cy130rg.com). If you have a question, ask it in the [xs Q&A](https://github.com/orgs/Cy130rg/discussions/categories/q-a-xs). Report bugs under [issues](https://github.com/Cy130rg/xs/issues). If you find a security problem, [report it privately](https://github.com/Cy130rg/xs/security/advisories/new).
 
 [Apache 2.0](LICENSE). Copyright 2026 Carson Day.
 

@@ -961,7 +961,7 @@ func TestSetupGuideBesideSymlink(t *testing.T) {
 }
 
 func TestPagesShowTheSetupLines(t *testing.T) {
-	for _, page := range []string{"docs/guide.md", "docs/for-your-ai.md"} {
+	for _, page := range []string{"docs/install.md", "docs/for-your-ai.md"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", page))
 		if err != nil {
 			t.Fatal(err)
