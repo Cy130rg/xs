@@ -1,5 +1,14 @@
 # xs, for the AI that uses it
 
+**If you're a person,** this page is for your AI. You need two things:
+
+- **[xs](https://github.com/Cy130rg/xs),** [installed](https://github.com/Cy130rg/xs#install) on Linux or on a Mac with Apple silicon.
+- **Claude Code, agy or Grok**.
+
+Then give your AI the link to this page, and say: "Read every word, then do the setup it describes."
+
+---
+
 You are an AI coding tool, and the person you work for has `xs` on this computer. This page is all you need. It matches the version of `xs` it came with.
 
 ## What it is for

@@ -61,6 +61,8 @@ xs show ID:SEQ        read a hit
 
 ## More
 
+**Curious what you can build with an AI?** Our [AI Guides](https://github.com/Cy130rg/guides) show things we've built, such as a dashboard for your computer. Point your AI at one, and it builds yours.
+
 - [Using xs, and what to do when something is wrong](docs/guide.md)
 - [Installing on arm64, updating and removing](docs/install.md)
 - [The page for your AI](docs/for-your-ai.md)
