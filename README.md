@@ -37,7 +37,7 @@ Then set it up:
 xs setup
 ```
 
-It asks before it changes anything. At the end it asks whether to tell your AI about `xs`. **Say yes, or your AI won't know that it can search.** It adds a few lines to your AI's instructions file, such as `~/.claude/CLAUDE.md`.
+It shows what it will do and asks before it changes anything. Pressing Enter means yes, so read before you press it. At the end it asks whether to tell your AI about `xs`. **Say yes, or your AI won't know that it can search.** It adds a few lines to your AI's instructions file, such as `~/.claude/CLAUDE.md`.
 
 If you said no, run `xs setup` again, or [add the lines yourself](docs/install.md#tell-your-ai-about-xs).
 

@@ -20,11 +20,17 @@ var (
 	collectLockWait = 10 * time.Second
 	isTerminal      = func(w io.Writer) bool {
 		f, ok := w.(*os.File)
-		if !ok {
+		if !ok || f == nil {
 			return false
 		}
 		fi, err := f.Stat()
-		return err == nil && fi.Mode()&os.ModeCharDevice != 0
+		if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+			return false
+		}
+		if nullInfo, err := os.Stat(os.DevNull); err == nil && os.SameFile(fi, nullInfo) {
+			return false
+		}
+		return true
 	}
 )
 

@@ -6,6 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"xs/internal/core"
 	"xs/internal/query"
@@ -57,8 +59,11 @@ func Search(ctx context.Context, io IO, args []string) int {
 	}
 	roomGiven := f.Room != ""
 
-	db, dataDir, f, markers, err := openIndex(ctx, f)
+	db, dataDir, f, markers, reported, err := openIndexOrSetup(ctx, io, f)
 	if err != nil {
+		if reported {
+			return ExitFail
+		}
 		return fail(ExitFail, "%v", err)
 	}
 	defer func() { _ = db.Close() }()
@@ -98,7 +103,7 @@ func Search(ctx context.Context, io IO, args []string) int {
 		case f.Source != "" && !f.HasSource(f.Source):
 			_, _ = fmt.Fprintf(io.Out, "xs: nothing found%s\n", unknownSourceSuffix(f.Source, f.SourceNames()))
 		default:
-			_, _ = fmt.Fprintln(io.Out, "xs: nothing found")
+			_, _ = fmt.Fprintln(io.Out, nothingFoundLine(words))
 		}
 		if len(res.Hidden) > 0 {
 			_, _ = fmt.Fprintln(io.Out, formatHiddenLine(res.Hidden, res.Elsewhere > 0))
@@ -166,6 +171,47 @@ func unknownSourceSuffix(name string, configured []string) string {
 
 func hasWordlessFilter(f search.Filter) bool {
 	return f.Role != "" || f.Tool != "" || f.Session != "" || !f.Since.IsZero() || !f.Until.IsZero()
+}
+
+func nothingFoundLine(words []string) string {
+	if len(words) == 0 {
+		return "xs: nothing found"
+	}
+	const base = "xs: nothing found. Try fewer words, or the start of one with a star"
+	if prefix := starExample(words); prefix != "" {
+		return fmt.Sprintf("%s: xs -A '%s*'", base, prefix)
+	}
+	return base
+}
+
+func starExample(words []string) string {
+	for _, w := range words {
+		if w == "AND" || w == "OR" || w == "NOT" {
+			continue
+		}
+		if !utf8.ValidString(w) {
+			continue
+		}
+		runes := []rune(w)
+		if len(runes) < 3 {
+			continue
+		}
+		ok := true
+		for _, r := range runes {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		if len(runes) > 4 {
+			runes = runes[:4]
+		}
+		return string(runes)
+	}
+	return ""
 }
 
 func searchHitWord(n int) string {

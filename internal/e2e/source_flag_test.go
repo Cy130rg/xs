@@ -274,7 +274,12 @@ func TestSourceFlagAndHiddenSources(t *testing.T) {
 		t.Run("leftout_"+tc.name, func(t *testing.T) {
 			gOut, gErr, gCode := runXS(home, append([]string{"ghostsecretword"}, tc.args...)...)
 			nOut, nErr, nCode := runXS(home, append([]string{"nowheretokenxyz"}, tc.args...)...)
-			if gCode != 1 || gCode != nCode || gOut != nOut || gErr != nErr {
+			cmpG, cmpN := gOut, nOut
+			if strings.HasSuffix(tc.name, "_text") {
+				cmpG = strings.Replace(gOut, "xs -A 'ghos*'", "xs -A 'WORD*'", 1)
+				cmpN = strings.Replace(nOut, "xs -A 'nowh*'", "xs -A 'WORD*'", 1)
+			}
+			if gCode != 1 || gCode != nCode || cmpG != cmpN || gErr != nErr {
 				t.Fatalf("left-out mismatch:\nghost:   (%d, %q, %q)\nnowhere: (%d, %q, %q)", gCode, gOut, gErr, nCode, nOut, nErr)
 			}
 		})

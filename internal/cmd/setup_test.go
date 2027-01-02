@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"xs/internal/ask"
 	"xs/internal/config"
 	"xs/internal/testkit"
 	"xs/internal/timer"
@@ -38,9 +39,14 @@ func TestSetupEndToEndAndSecondRun(t *testing.T) {
 		t.Errorf("first run output missing copied count: %q", out1.String())
 	}
 	tail1 := out1.String()
-	noticeIdx := strings.LastIndex(tail1, "xs: ")
-	if noticeIdx < 0 || !strings.Contains(tail1[noticeIdx:], "sess-alpha-1") || !strings.Contains(tail1[noticeIdx:], "sess-beta-1") {
-		t.Errorf("first run did not end with recent sessions: %q", tail1)
+	wantSummary := "3 sessions are searchable now.\nThe timer is on.\nTry: xs -A WORDS\n"
+	if !strings.Contains(tail1, wantSummary) {
+		t.Errorf("first run missing summary %q:\n%s", wantSummary, tail1)
+	}
+	for _, line := range strings.Split(tail1, "\n") {
+		if strings.HasPrefix(line, "SESSION ") {
+			t.Errorf("first run printed raw SESSION line: %q", line)
+		}
 	}
 
 	tm2 := tmfake.New()
@@ -53,9 +59,13 @@ func TestSetupEndToEndAndSecondRun(t *testing.T) {
 		t.Errorf("second run should copy nothing, got: %q", out2.String())
 	}
 	tail2 := out2.String()
-	noticeIdx2 := strings.LastIndex(tail2, "xs: ")
-	if noticeIdx2 < 0 || !strings.Contains(tail2[noticeIdx2:], "sess-alpha-1") || !strings.Contains(tail2[noticeIdx2:], "sess-beta-1") {
-		t.Errorf("second run did not end with recent sessions: %q", tail2)
+	if !strings.Contains(tail2, wantSummary) {
+		t.Errorf("second run missing summary %q:\n%s", wantSummary, tail2)
+	}
+	for _, line := range strings.Split(tail2, "\n") {
+		if strings.HasPrefix(line, "SESSION ") {
+			t.Errorf("second run printed raw SESSION line: %q", line)
+		}
 	}
 }
 
@@ -193,7 +203,7 @@ func (e errTimer) Install(context.Context) error { return e.err }
 
 func TestSetupTimerLastLine(t *testing.T) {
 	ctx := context.Background()
-	const timerLine = "The timer is on. Try: xs WORDS -A"
+	const timerLine = "The timer is on."
 
 	prep := func(t *testing.T) {
 		t.Helper()
@@ -217,9 +227,14 @@ func TestSetupTimerLastLine(t *testing.T) {
 		if !strings.HasSuffix(tell, tellYourAIFiles+"\n\n"+strings.Replace(tellYourAI, yourAIPage, "", 1)+"\n") {
 			t.Fatalf("expected the lines for the AI's instructions file at the end, got:\n%s", out.String())
 		}
-		lines := strings.Split(before, "\n")
-		if len(lines) < 2 || lines[len(lines)-1] != timerLine || !strings.HasPrefix(lines[len(lines)-2], "SESSION ") {
-			t.Fatalf("expected SESSION line then %q, got:\n%s", timerLine, out.String())
+		wantTail := "3 sessions are searchable now.\nThe timer is on.\nTry: xs -A WORDS"
+		if !strings.HasSuffix(before, wantTail) {
+			t.Fatalf("expected suffix %q, got:\n%s", wantTail, out.String())
+		}
+		for _, line := range strings.Split(before, "\n") {
+			if strings.HasPrefix(line, "SESSION ") {
+				t.Fatalf("unexpected SESSION line:\n%s", out.String())
+			}
 		}
 	})
 
@@ -232,6 +247,9 @@ func TestSetupTimerLastLine(t *testing.T) {
 		}
 		if strings.Contains(out.String()+errBuf.String(), timerLine) {
 			t.Errorf("unexpected timer line when unsupported:\nout=%q\nerr=%q", out.String(), errBuf.String())
+		}
+		if !strings.Contains(out.String(), "3 sessions are searchable now.\nTry: xs -A WORDS\n") {
+			t.Errorf("missing summary without timer:\nout=%q", out.String())
 		}
 	})
 
@@ -279,10 +297,10 @@ func TestSetupOffersToTellAI(t *testing.T) {
 		}
 		return filepath.Join(home, ".claude", "CLAUDE.md"), filepath.Join(home, ".gemini", "GEMINI.md"), filepath.Join(home, ".grok", "AGENTS.md")
 	}
-	run := func(t *testing.T, typed string, tm timer.Timer, want int) (out, errOut string) {
+	run := func(t *testing.T, answers []string, tm timer.Timer, want int) (out, errOut string) {
 		t.Helper()
 		var o, e bytes.Buffer
-		if code := setupWithTimer(ctx, IO{In: testkit.Terminal(t, typed), Out: &o, Err: &e}, nil, tm); code != want {
+		if code := setupWithTimer(ctx, IO{In: testkit.TerminalAnswers(t, answers...), Out: &o, Err: &e}, nil, tm); code != want {
 			t.Fatalf("code = %d, want %d\nout:\n%s\nerr:\n%s", code, want, o.String(), e.String())
 		}
 		return o.String(), e.String()
@@ -312,8 +330,8 @@ func TestSetupOffersToTellAI(t *testing.T) {
 		if err := os.Chmod(claude, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		out, _ := run(t, "yes\nyes\n", tmfake.New(), ExitOK)
-		shown, _, asked := strings.Cut(out, "Type \"yes\" to add it: ")
+		out, _ := run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitOK)
+		shown, _, asked := strings.Cut(out, "Add it? [Y/n] ")
 		if !asked || !strings.Contains(shown, lead) || !strings.Contains(shown, tellYourAI) || !strings.Contains(shown, claude) || !strings.Contains(shown, agy) || strings.Contains(shown, grok) {
 			t.Fatalf("the text and both files must be shown before the question:\n%s", out)
 		}
@@ -328,16 +346,16 @@ func TestSetupOffersToTellAI(t *testing.T) {
 		}
 		missing(t, grok, filepath.Dir(grok))
 		before := read(t, claude) + read(t, agy)
-		out, _ = run(t, "yes\nyes\n", tmfake.New(), ExitOK)
+		out, _ = run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitOK)
 		if strings.Contains(out, lead) || !strings.Contains(out, "already name xs") || read(t, claude)+read(t, agy) != before {
 			t.Errorf("the second run asked or wrote again:\n%s", out)
 		}
 	})
 
 	t.Run("no", func(t *testing.T) {
-		for _, answer := range []string{"no\n", "\n", " yes\n", "\x04"} {
+		for _, answer := range []string{"no\n", "n\n", "q\n", " a\n", " yes\n", "\x04"} {
 			claude, agy, _ := prep(t, true)
-			out, _ := run(t, "yes\n"+answer, tmfake.New(), ExitOK)
+			out, _ := run(t, []string{"yes\n", answer}, tmfake.New(), ExitOK)
 			if !strings.Contains(out, "Nothing was added.") {
 				t.Errorf("answer %q:\n%s", answer, out)
 			}
@@ -347,7 +365,7 @@ func TestSetupOffersToTellAI(t *testing.T) {
 
 	t.Run("setup_refused_asks_nothing", func(t *testing.T) {
 		claude, agy, _ := prep(t, true)
-		out, _ := run(t, "no\nyes\n", tmfake.New(), ExitFail)
+		out, _ := run(t, []string{"no\n", "yes\n"}, tmfake.New(), ExitFail)
 		if strings.Contains(out, lead) {
 			t.Errorf("asked after a no:\n%s", out)
 		}
@@ -366,7 +384,7 @@ func TestSetupOffersToTellAI(t *testing.T) {
 		if err := os.Symlink(target, agy); err != nil {
 			t.Fatal(err)
 		}
-		out, _ := run(t, "yes\nyes\n", tmfake.New(), ExitOK)
+		out, _ := run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitOK)
 		if strings.Contains(out, claude) || read(t, claude) != "Use `xs -A WORDS`.\n" {
 			t.Errorf("the file that names xs was offered or changed:\n%s", out)
 		}
@@ -380,7 +398,7 @@ func TestSetupOffersToTellAI(t *testing.T) {
 
 	t.Run("own_build_has_no_page", func(t *testing.T) {
 		claude, _, _ := prep(t, false)
-		run(t, "yes\nyes\n", tmfake.New(), ExitOK)
+		run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitOK)
 		if got := read(t, claude); got != short+"\n" {
 			t.Errorf("CLAUDE.md = %q, want %q", got, short+"\n")
 		}
@@ -388,7 +406,7 @@ func TestSetupOffersToTellAI(t *testing.T) {
 
 	t.Run("asked_also_after_a_timer_error", func(t *testing.T) {
 		claude, _, _ := prep(t, true)
-		_, errOut := run(t, "yes\nyes\n", errTimer{err: errors.New("systemctl failed")}, ExitFail)
+		_, errOut := run(t, []string{"yes\n", "yes\n"}, errTimer{err: errors.New("systemctl failed")}, ExitFail)
 		if !strings.Contains(errOut, "systemctl failed") || read(t, claude) != tellYourAI+"\n" {
 			t.Errorf("err = %q", errOut)
 		}
@@ -399,7 +417,7 @@ func TestSetupOffersToTellAI(t *testing.T) {
 		if err := os.Mkdir(claude, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if _, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitFail); !strings.Contains(errOut, "CLAUDE.md") {
+		if _, errOut := run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitFail); !strings.Contains(errOut, "CLAUDE.md") {
 			t.Errorf("err = %q, want the file named", errOut)
 		}
 	})
@@ -428,14 +446,14 @@ func TestSetupOffersToTellAI(t *testing.T) {
 				if err := os.Mkdir(files[badIdx], 0o700); err != nil {
 					t.Fatal(err)
 				}
-				out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitFail)
+				out, errOut := run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitFail)
 				if !strings.Contains(errOut, files[badIdx]) {
 					t.Errorf("err = %q, want bad file %q named", errOut, files[badIdx])
 				}
 				if !strings.Contains(strings.ToLower(errOut), "directory") {
 					t.Errorf("err = %q, want directory reason", errOut)
 				}
-				prompt, _, asked := strings.Cut(out, "Type \"yes\" to add it: ")
+				prompt, _, asked := strings.Cut(out, "Add it? [Y/n] ")
 				if !asked {
 					t.Fatalf("did not ask to add to the other files:\n%s", out)
 				}
@@ -454,7 +472,7 @@ func TestSetupOffersToTellAI(t *testing.T) {
 					}
 				}
 
-				out2, errOut2 := run(t, "yes\nyes\n", tmfake.New(), ExitFail)
+				out2, errOut2 := run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitFail)
 				if !strings.Contains(errOut2, files[badIdx]) {
 					t.Errorf("second run err = %q, want bad file %q named", errOut2, files[badIdx])
 				}
@@ -487,7 +505,7 @@ func TestSetupOffersToTellAI(t *testing.T) {
 				}
 				return orig(path, text)
 			}
-			out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitFail)
+			out, errOut := run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitFail)
 			wantErr := fmt.Sprintf("Couldn't add to %q: permission denied fake. Put the text there yourself.", claude)
 			if !strings.Contains(errOut, wantErr) {
 				t.Errorf("err = %q, want %q", errOut, wantErr)
@@ -515,7 +533,7 @@ func TestSetupOffersToTellAI(t *testing.T) {
 			appendInstructionFile = func(path, text string) error {
 				return errors.New("read-only file system")
 			}
-			out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitFail)
+			out, errOut := run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitFail)
 			for _, f := range []string{claude, agy, grok} {
 				wantErr := fmt.Sprintf("Couldn't add to %q: read-only file system. Put the text there yourself.", f)
 				if !strings.Contains(errOut, wantErr) {
@@ -537,7 +555,7 @@ func TestSetupOffersToTellAI(t *testing.T) {
 			if err := os.Symlink(claude, agy); err != nil {
 				t.Fatal(err)
 			}
-			out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitOK)
+			out, errOut := run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitOK)
 			if errOut != "" {
 				t.Errorf("err = %q, want empty", errOut)
 			}
@@ -559,7 +577,7 @@ func TestSetupOffersToTellAI(t *testing.T) {
 			if err := os.Symlink(claude, agy); err != nil {
 				t.Fatal(err)
 			}
-			out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitOK)
+			out, errOut := run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitOK)
 			if errOut != "" {
 				t.Errorf("err = %q, want empty", errOut)
 			}
@@ -584,7 +602,7 @@ func TestSetupOffersToTellAI(t *testing.T) {
 			if err := os.Symlink(shared, agy); err != nil {
 				t.Fatal(err)
 			}
-			out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitOK)
+			out, errOut := run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitOK)
 			if errOut != "" {
 				t.Errorf("err = %q, want empty", errOut)
 			}
@@ -607,7 +625,7 @@ func TestSetupOffersToTellAI(t *testing.T) {
 			if err := os.Symlink(shared, agy); err != nil {
 				t.Fatal(err)
 			}
-			out, errOut := run(t, "yes\nyes\n", tmfake.New(), ExitOK)
+			out, errOut := run(t, []string{"yes\n", "yes\n"}, tmfake.New(), ExitOK)
 			if errOut != "" {
 				t.Errorf("err = %q, want empty", errOut)
 			}
@@ -721,7 +739,7 @@ func TestSetupWithSystemctlBusError(t *testing.T) {
 		t.Fatalf("code=%d err=%q out=%q", code, errBuf.String(), out.String())
 	}
 
-	beforeYes, afterYes, asked := strings.Cut(out.String(), "Type \"yes\" to continue: ")
+	beforeYes, afterYes, asked := strings.Cut(out.String(), "Continue? [Y/n] ")
 	if !asked {
 		t.Fatalf("setup output missing prompt:\n%s", out.String())
 	}
@@ -734,7 +752,7 @@ func TestSetupWithSystemctlBusError(t *testing.T) {
 	if strings.Contains(beforeYes, "install the systemd user timer") {
 		t.Errorf("before yes unexpectedly promised a timer:\n%s", beforeYes)
 	}
-	if strings.Contains(afterYes, "The timer is on. Try: xs WORDS -A") {
+	if strings.Contains(afterYes, "The timer is on.") {
 		t.Errorf("after yes unexpectedly said timer is on:\n%s", afterYes)
 	}
 
@@ -809,7 +827,7 @@ func TestSetupGuideLocation(t *testing.T) {
 	run := func(t *testing.T) string {
 		t.Helper()
 		var out, errBuf bytes.Buffer
-		if code := setupWithTimer(ctx, IO{In: testkit.Terminal(t, "yes\nyes\n"), Out: &out, Err: &errBuf}, nil, tmfake.New()); code != ExitOK {
+		if code := setupWithTimer(ctx, IO{In: testkit.TerminalAnswers(t, "yes\n", "yes\n"), Out: &out, Err: &errBuf}, nil, tmfake.New()); code != ExitOK {
 			t.Fatalf("code = %d, want %d\nout:\n%s\nerr:\n%s", code, ExitOK, out.String(), errBuf.String())
 		}
 		return out.String()
@@ -933,7 +951,7 @@ func TestSetupGuideBesideSymlink(t *testing.T) {
 			setProgramExecutable(t, func() (string, error) { return realExe, nil })
 
 			var out, errBuf bytes.Buffer
-			if code := setupWithTimer(ctx, IO{In: testkit.Terminal(t, "yes\nyes\n"), Out: &out, Err: &errBuf}, nil, tmfake.New()); code != ExitOK {
+			if code := setupWithTimer(ctx, IO{In: testkit.TerminalAnswers(t, "yes\n", "yes\n"), Out: &out, Err: &errBuf}, nil, tmfake.New()); code != ExitOK {
 				t.Fatalf("code = %d, want %d\nout:\n%s\nerr:\n%s", code, ExitOK, out.String(), errBuf.String())
 			}
 
@@ -1239,7 +1257,7 @@ func TestSetupAIGuidePathGone(t *testing.T) {
 	run := func(t *testing.T) string {
 		t.Helper()
 		var out, errBuf bytes.Buffer
-		if code := setupWithTimer(ctx, IO{In: testkit.Terminal(t, "yes\nyes\n"), Out: &out, Err: &errBuf}, nil, tmfake.New()); code != ExitOK {
+		if code := setupWithTimer(ctx, IO{In: testkit.TerminalAnswers(t, "yes\n", "yes\n"), Out: &out, Err: &errBuf}, nil, tmfake.New()); code != ExitOK {
 			t.Fatalf("code = %d, want %d\nout:\n%s\nerr:\n%s", code, ExitOK, out.String(), errBuf.String())
 		}
 		if errBuf.Len() != 0 {
@@ -1376,4 +1394,266 @@ func TestSetupAIGuidePathGone(t *testing.T) {
 			t.Errorf("CLAUDE.md changed: got %q, want %q", got, orig)
 		}
 	})
+}
+
+func TestSetupOutputAndAnswers(t *testing.T) {
+	ctx := context.Background()
+
+	writeOneSession := func(t *testing.T, home string) string {
+		t.Helper()
+		root := filepath.Join(home, ".claude", "projects")
+		dir := filepath.Join(root, "-workspace-alpha")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		line := `{"type":"user","sessionId":"s1","timestamp":"2026-01-10T09:00:00Z","cwd":"/workspace/alpha","message":{"role":"user","content":"hello lanternword"}}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "s1.jsonl"), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+
+	prep := func(t *testing.T, oneSession bool, secretCount int) (home, claudeMD string) {
+		t.Helper()
+		home = testkit.Env(t)
+		var proj string
+		if oneSession {
+			proj = writeOneSession(t, home)
+		} else {
+			proj = filepath.Join(home, ".claude", "projects")
+			if err := os.MkdirAll(filepath.Dir(proj), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(testkit.Transcripts(t), proj); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var secrets []string
+		for i := range secretCount {
+			p := filepath.Join(home, fmt.Sprintf("secret-%d.env", i))
+			if err := os.WriteFile(p, []byte("ALPHA=examplewordvalue\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			secrets = append(secrets, p)
+		}
+		writeSettings(t, home, config.Config{
+			DataDir:     filepath.Join(home, ".local", "share", "xs"),
+			SecretFiles: secrets,
+			Sources:     []config.Source{{Name: "claude", Kind: "claude", Path: proj}},
+		})
+		return home, filepath.Join(home, ".claude", "CLAUDE.md")
+	}
+
+	for _, tc := range []struct {
+		name        string
+		oneSession  bool
+		secretCount int
+		withTimer   bool
+		wantScrub   string
+		wantCount   string
+	}{
+		{"0_secrets_1_session_timer", true, 0, true, "- scrub known key formats first (this still misses some secrets)\n", "1 session is searchable now.\nThe timer is on.\nTry: xs -A WORDS\n"},
+		{"1_secret_1_session_no_timer", true, 1, false, "- scrub known key formats and 1 secret file first (this still misses some secrets)\n", "1 session is searchable now.\nTry: xs -A WORDS\n"},
+		{"3_secrets_3_sessions_timer", false, 3, true, "- scrub known key formats and 3 secret files first (this still misses some secrets)\n", "3 sessions are searchable now.\nThe timer is on.\nTry: xs -A WORDS\n"},
+		{"0_secrets_3_sessions_no_timer", false, 0, false, "- scrub known key formats first (this still misses some secrets)\n", "3 sessions are searchable now.\nTry: xs -A WORDS\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prep(t, tc.oneSession, tc.secretCount)
+			var tm timer.Timer = errTimer{err: timer.ErrUnsupported}
+			if tc.withTimer {
+				tm = tmfake.New()
+			}
+			var out, errBuf bytes.Buffer
+			code := setupWithTimer(ctx, IO{In: testkit.TerminalAnswers(t, "\n", "\n"), Out: &out, Err: &errBuf}, nil, tm)
+			if code != ExitOK || errBuf.Len() != 0 {
+				t.Fatalf("code=%d err=%q out=%q", code, errBuf.String(), out.String())
+			}
+			s := out.String()
+			if !strings.Contains(s, tc.wantScrub) {
+				t.Errorf("output missing scrub line %q:\n%s", tc.wantScrub, s)
+			}
+			if !strings.Contains(s, "Continue? [Y/n] ") {
+				t.Errorf("output missing Continue? [Y/n] prompt:\n%s", s)
+			}
+			if !strings.Contains(s, tc.wantCount) {
+				t.Errorf("output missing summary %q:\n%s", tc.wantCount, s)
+			}
+			if !tc.withTimer && strings.Contains(s, "The timer is on.") {
+				t.Errorf("unexpected timer line:\n%s", s)
+			}
+			if !strings.Contains(s, "Add it? [Y/n] ") {
+				t.Errorf("output missing Add it? [Y/n] prompt:\n%s", s)
+			}
+			for _, line := range strings.Split(s, "\n") {
+				if strings.HasPrefix(line, "SESSION") {
+					t.Errorf("unexpected SESSION line:\n%s", s)
+				}
+			}
+			if strings.Contains(s, `Type "yes"`) || strings.Contains(s, "Try: xs WORDS -A") {
+				t.Errorf("old wording remained:\n%s", s)
+			}
+		})
+	}
+
+	t.Run("answers_for_both_questions", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			ans  string
+			want bool
+		}{
+			{"enter", "\n", true},
+			{"y", "y\n", true},
+			{"Y", "Y\n", true},
+			{"yes", "yes\n", true},
+			{"YES", "YES\n", true},
+			{"n", "n\n", false},
+			{"x", "x\n", false},
+			{"space", " \n", false},
+			{"space_then_letters", " abc\n", false},
+			{"eof", "\x04", false},
+		} {
+			t.Run("continue_"+tc.name, func(t *testing.T) {
+				home, _ := prep(t, true, 0)
+				tm := tmfake.New()
+				var out, errBuf bytes.Buffer
+				code := setupWithTimer(ctx, IO{In: testkit.TerminalAnswers(t, tc.ans, "n\n"), Out: &out, Err: &errBuf}, nil, tm)
+				wantCode := ExitFail
+				if tc.want {
+					wantCode = ExitOK
+				}
+				if code != wantCode || tm.Installed() != tc.want {
+					t.Fatalf("continue %q: code=%d (want %d) installed=%v (want %v)\nout:\n%s\nerr:\n%s", tc.ans, code, wantCode, tm.Installed(), tc.want, out.String(), errBuf.String())
+				}
+				_, err := os.Lstat(filepath.Join(home, ".local", "share", "xs"))
+				if tc.want && err != nil {
+					t.Errorf("expected data dir after yes, stat err=%v", err)
+				}
+				if !tc.want && !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("expected no data dir after no, stat err=%v", err)
+				}
+			})
+
+			t.Run("add_it_"+tc.name, func(t *testing.T) {
+				_, claudeMD := prep(t, true, 0)
+				var out, errBuf bytes.Buffer
+				code := setupWithTimer(ctx, IO{In: testkit.TerminalAnswers(t, "\n", tc.ans), Out: &out, Err: &errBuf}, nil, tmfake.New())
+				if code != ExitOK || errBuf.Len() != 0 {
+					t.Fatalf("add_it %q: code=%d err=%q out=%q", tc.ans, code, errBuf.String(), out.String())
+				}
+				_, err := os.Lstat(claudeMD)
+				if tc.want && err != nil {
+					t.Errorf("expected CLAUDE.md after %q, stat err=%v", tc.ans, err)
+				}
+				if !tc.want && !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("expected no CLAUDE.md after %q, stat err=%v", tc.ans, err)
+				}
+				if !tc.want && !strings.Contains(out.String(), "Nothing was added.") {
+					t.Errorf("expected Nothing was added. after %q:\n%s", tc.ans, out.String())
+				}
+			})
+		}
+	})
+}
+
+type hookInstallTimer struct {
+	onInstall func()
+}
+
+func (h hookInstallTimer) Install(context.Context) error {
+	h.onInstall()
+	return nil
+}
+
+func TestSetupKeysTypedDuringCollectDoNotAnswerAddIt(t *testing.T) {
+	ctx := context.Background()
+	prep := func(t *testing.T) string {
+		t.Helper()
+		home := testkit.Env(t)
+		proj := filepath.Join(home, ".claude", "projects")
+		dir := filepath.Join(proj, "-workspace-alpha")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		line := `{"type":"user","sessionId":"s1","timestamp":"2026-01-10T09:00:00Z","cwd":"/workspace/alpha","message":{"role":"user","content":"hello"}}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "s1.jsonl"), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		claudeMD := filepath.Join(home, ".claude", "CLAUDE.md")
+		if err := os.WriteFile(claudeMD, []byte("Keep me.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writeSettings(t, home, config.Config{
+			DataDir: filepath.Join(home, ".local", "share", "xs"),
+			Sources: []config.Source{{Name: "claude", Kind: "claude", Path: proj}},
+		})
+		return claudeMD
+	}
+
+	read := func(t *testing.T, path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		afterAdd  string
+		wantAdded bool
+	}{
+		{"no_enter_after_question", "\x04", false},
+		{"enter_after_question", "\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claudeMD := prep(t)
+			keys, term := testkit.OpenTerminal(t)
+			origWait, origAfter := ask.Wait, ask.AfterClear
+			ask.Wait = 0
+			calls := 0
+			ask.AfterClear = func() {
+				calls++
+				if calls == 1 {
+					_, _ = keys.WriteString("\n")
+					return
+				}
+				if got := read(t, claudeMD); got != "Keep me.\n" {
+					t.Errorf("CLAUDE.md changed before answer to Add it?: %q", got)
+				}
+				_, _ = keys.WriteString(tc.afterAdd)
+			}
+			t.Cleanup(func() {
+				ask.Wait = origWait
+				ask.AfterClear = origAfter
+			})
+
+			tm := hookInstallTimer{onInstall: func() {
+				if _, err := keys.WriteString("\n\nyes\n"); err != nil {
+					t.Errorf("type during collect: %v", err)
+				}
+			}}
+			var out, errBuf bytes.Buffer
+			code := setupWithTimer(ctx, IO{In: term, Out: &out, Err: &errBuf}, nil, tm)
+			if code != ExitOK || errBuf.Len() != 0 {
+				t.Fatalf("code=%d err=%q out=%q", code, errBuf.String(), out.String())
+			}
+			if calls != 2 {
+				t.Fatalf("AfterClear calls = %d, want 2", calls)
+			}
+			got := read(t, claudeMD)
+			if tc.wantAdded {
+				if !strings.Contains(got, tellYourAIBase) {
+					t.Errorf("CLAUDE.md missing instructions after Enter:\n%s", got)
+				}
+			} else {
+				if got != "Keep me.\n" {
+					t.Errorf("CLAUDE.md changed by keys typed during collect: %q", got)
+				}
+				if !strings.Contains(out.String(), "Nothing was added.") {
+					t.Errorf("output missing Nothing was added.:\n%s", out.String())
+				}
+			}
+		})
+	}
 }

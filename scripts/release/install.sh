@@ -228,9 +228,10 @@ print_next_steps() {
 Two steps are left:
 1. Keep private folders out, one at a time: ~/.local/bin/xs leave-out FOLDER
 2. Start collecting: ~/.local/bin/xs setup
-   It asks for a "yes", which the person types in a terminal window of its own
-   (with ! in an AI session it does not work). At the end it asks whether to
-   tell your AI about xs; without that, your AI won't know that it can search.
+   It asks before it copies anything, and Enter means yes. The person answers,
+   in a terminal window of its own (with ! in an AI session it does not work).
+   At the end it asks whether to tell your AI about xs; without that, your AI
+   won't know that it can search.
 If you are an AI doing this for someone: ask them about 1, and leave 2 to them.
 EOF
 }

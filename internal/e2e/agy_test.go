@@ -119,7 +119,7 @@ func TestAgySetupAndLeaveOut(t *testing.T) {
 	}
 
 	// No settings.json: defaults discover claude (missing, ok), agy, and grok (missing, ok).
-	if out, errOut, code := runXS("yes\nyes\n", "setup"); code != 0 {
+	if out, errOut, code := runSetupInteractive(t, binPath, xsEnv, home, []string{"yes\n", "yes\n"}, "setup"); code != 0 {
 		t.Fatalf("xs setup exit=%d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	} // The second yes let setup tell the AI about xs.
 	if data, err := os.ReadFile(filepath.Join(home, ".gemini", "GEMINI.md")); err != nil || !strings.Contains(string(data), "run `xs -A WORDS`") {

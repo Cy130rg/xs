@@ -857,7 +857,7 @@ func TestSearchEmptyWorkerHint(t *testing.T) {
 	const (
 		missingWord = "nowheretoken"
 		wantWorker  = `xs: nothing found; -W searches only sources with "unattended": true in the settings`
-		wantPlain   = "xs: nothing found"
+		wantPlain   = "xs: nothing found. Try fewer words, or the start of one with a star: xs -A 'nowh*'"
 	)
 
 	hasLine := func(out, want string) bool {
@@ -910,4 +910,120 @@ func TestSearchEmptyWorkerHint(t *testing.T) {
 	if res.Notice != core.Notice || len(res.Hits) != 0 {
 		t.Errorf("-W --json got Notice=%q Hits=%d, want notice and 0 hits", res.Notice, len(res.Hits))
 	}
+}
+
+func TestSearchNothingFoundHint(t *testing.T) {
+	ctx := context.Background()
+	home := testkit.Env(t)
+	base := t.TempDir()
+	alpha := searchMkRoom(t, base, "alpha", false)
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+
+	searchWriteHome(t, home, []core.Session{
+		{
+			ID: core.SessionID{Source: "claude", Native: "a1"}, Engine: "claude",
+			Room: alpha, Cwd: alpha, Cwds: []string{alpha}, Kind: core.KindConversation, Finished: true,
+			Started: t0, Ended: t0.Add(time.Minute),
+			Turns: []core.Turn{{Seq: 1, Time: t0, Role: core.RoleUser, Text: "ordinary word"}},
+		},
+	})
+	t.Chdir(alpha)
+
+	hasLine := func(out, want string) bool {
+		for _, line := range strings.Split(out, "\n") {
+			if line == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	const baseHint = "xs: nothing found. Try fewer words, or the start of one with a star"
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "meshvibe_default_room",
+			args: []string{"meshvibe"},
+			want: baseHint + ": xs -A 'mesh*'",
+		},
+		{
+			name: "meshvibe_all_rooms",
+			args: []string{"-A", "meshvibe"},
+			want: baseHint + ": xs -A 'mesh*'",
+		},
+		{
+			name: "three_letter_word",
+			args: []string{"xyz"},
+			want: baseHint + ": xs -A 'xyz*'",
+		},
+		{
+			name: "skips_short_and_operator_for_valid_word",
+			args: []string{"ab", "OR", "meshvibe"},
+			want: baseHint + ": xs -A 'mesh*'",
+		},
+		{
+			name: "quoted_phrase_no_example",
+			args: []string{`"a b"`},
+			want: baseHint,
+		},
+		{
+			name: "or_operator_only_word_no_example",
+			args: []string{"OR"},
+			want: baseHint,
+		},
+		{
+			name: "and_operator_no_example",
+			args: []string{"AND"},
+			want: baseHint,
+		},
+		{
+			name: "not_operator_no_example",
+			args: []string{"NOT"},
+			want: baseHint,
+		},
+		{
+			name: "escape_char_no_example",
+			args: []string{"mesh\x1b[31mvibe"},
+			want: baseHint,
+		},
+		{
+			name: "wordless_filter_keeps_plain",
+			args: []string{"--role", "tool_result"},
+			want: "xs: nothing found",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errStr := searchRun(ctx, tc.args...)
+			if code != ExitFail {
+				t.Fatalf("args=%v exit=%d, want %d (err=%q out=%q)", tc.args, code, ExitFail, errStr, out)
+			}
+			if !hasLine(out, tc.want) {
+				t.Errorf("args=%v output missing exact line %q:\n%s", tc.args, tc.want, out)
+			}
+			if strings.Contains(out, "\x1b") {
+				t.Errorf("args=%v output leaked escape char:\n%q", tc.args, out)
+			}
+		})
+	}
+
+	t.Run("json_unchanged", func(t *testing.T) {
+		code, out, errStr := searchRun(ctx, "--json", "meshvibe")
+		if code != ExitFail {
+			t.Fatalf("exit=%d, want %d (err=%q)", code, ExitFail, errStr)
+		}
+		if strings.Contains(out, "Try fewer words") {
+			t.Errorf("json output contained text hint:\n%s", out)
+		}
+		var res search.FindResult
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("unmarshal json: %v\nbody=%s", err, out)
+		}
+		if res.Notice != core.Notice || len(res.Hits) != 0 {
+			t.Errorf("json got Notice=%q Hits=%d, want notice and 0 hits", res.Notice, len(res.Hits))
+		}
+	})
 }

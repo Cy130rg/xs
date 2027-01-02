@@ -776,7 +776,12 @@ func TestOutsideProjectAndTildeFolder(t *testing.T) {
 			for _, extra := range [][]string{nil, {"--json"}} {
 				sOut, sErr, sCode := runXSWithInput(t, bin, env, tc.dir, "", append([]string{"secretvaultword"}, extra...)...)
 				nOut, nErr, nCode := runXSWithInput(t, bin, env, tc.dir, "", append([]string{"nowheretokenxyz"}, extra...)...)
-				if sCode != 1 || sCode != nCode || sOut != nOut || sErr != nErr {
+				cmpS, cmpN := sOut, nOut
+				if len(extra) == 0 {
+					cmpS = strings.Replace(sOut, "xs -A 'secr*'", "xs -A 'WORD*'", 1)
+					cmpN = strings.Replace(nOut, "xs -A 'nowh*'", "xs -A 'WORD*'", 1)
+				}
+				if sCode != 1 || sCode != nCode || cmpS != cmpN || sErr != nErr {
 					t.Errorf("%v mismatch:\nsecret=(%d, %q, %q)\nnowhere=(%d, %q, %q)", extra, sCode, sOut, sErr, nCode, nOut, nErr)
 				}
 				if strings.Contains(sOut+sErr, "s-secret") || strings.Contains(sOut+sErr, "secretvaultword") {

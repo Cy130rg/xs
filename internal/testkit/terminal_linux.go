@@ -8,9 +8,9 @@ import (
 	"unsafe"
 )
 
-// Terminal returns a terminal on which somebody has typed text, for a program
-// that takes an answer only from a person.
-func Terminal(t testing.TB, text string) *os.File {
+// OpenTerminal returns a pseudo-terminal pair (master keys, slave term), both
+// registered to close when t finishes.
+func OpenTerminal(t testing.TB) (keys, term *os.File) {
 	t.Helper()
 	keys, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
@@ -26,13 +26,10 @@ func Terminal(t testing.TB, text string) *os.File {
 			t.Fatalf("set up terminal: %v", errno)
 		}
 	}
-	term, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|syscall.O_NOCTTY, 0)
+	term, err = os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Fatalf("open terminal: %v", err)
 	}
 	t.Cleanup(func() { _ = term.Close() })
-	if _, err := keys.WriteString(text); err != nil {
-		t.Fatalf("type into terminal: %v", err)
-	}
-	return term
+	return keys, term
 }

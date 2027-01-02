@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -8,11 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"xs/internal/config"
 	"xs/internal/core"
 	"xs/internal/index"
 	"xs/internal/lock"
 	"xs/internal/search"
 	"xs/internal/testkit"
+	"xs/internal/timer"
+	tmfake "xs/internal/timer/fake"
 )
 
 func createIndexWithVersion(t *testing.T, dataDir, version string) {
@@ -172,5 +176,227 @@ func TestOpenIndex(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "secret-rel-dir") || strings.Contains(err.Error(), "vault") {
 		t.Fatalf("damaged list leaked folder name: %v", err)
+	}
+}
+
+func TestOfferSetupNotAskedOnErrors(t *testing.T) {
+	ctx := context.Background()
+
+	runBoth := func(t *testing.T, fn func(IO) int) (code int, out, errOut string) {
+		t.Helper()
+		slave, readOut := ptyOut(t)
+		var errBuf bytes.Buffer
+		code = fn(IO{In: testkit.Terminal(t, "\n"), Out: slave, Err: &errBuf})
+		return code, readOut(), errBuf.String()
+	}
+
+	checkNoOffer := func(t *testing.T, label, dataDir string, wantErr string) {
+		t.Helper()
+		for _, tc := range []struct {
+			name string
+			fn   func(IO) int
+		}{
+			{"search", func(io IO) int { return Search(ctx, io, []string{"word"}) }},
+			{"recent", func(io IO) int { return Recent(ctx, io, nil) }},
+			{"show", func(io IO) int { return Show(ctx, io, []string{"claude:s1"}) }},
+		} {
+			code, out, errOut := runBoth(t, tc.fn)
+			if code != ExitFail {
+				t.Errorf("%s/%s: code=%d, want %d (out=%q err=%q)", label, tc.name, code, ExitFail, out, errOut)
+			}
+			if strings.Contains(out+errOut, "isn't set up yet") {
+				t.Errorf("%s/%s: unexpectedly offered setup: out=%q err=%q", label, tc.name, out, errOut)
+			}
+			if wantErr != "" && !strings.Contains(errOut, wantErr) {
+				t.Errorf("%s/%s: err=%q, want %q", label, tc.name, errOut, wantErr)
+			}
+		}
+		slave, readOut := ptyOut(t)
+		var errBuf bytes.Buffer
+		proceed := OfferSetup(ctx, IO{In: testkit.Terminal(t, "\n"), Out: slave, Err: &errBuf})
+		out := readOut()
+		if !proceed || strings.Contains(out+errBuf.String(), "isn't set up yet") {
+			t.Errorf("%s/OfferSetup: proceed=%v out=%q err=%q, want true and no prompt", label, proceed, out, errBuf.String())
+		}
+		_ = dataDir
+	}
+
+	t.Run("old_index", func(t *testing.T) {
+		home := testkit.Env(t)
+		dataDir := filepath.Join(home, ".local", "share", "xs")
+		createIndexWithVersion(t, dataDir, "0")
+		checkNoOffer(t, "old_index", dataDir, `run "xs rebuild"`)
+	})
+
+	t.Run("newer_index", func(t *testing.T) {
+		home := testkit.Env(t)
+		dataDir := filepath.Join(home, ".local", "share", "xs")
+		createIndexWithVersion(t, dataDir, "99")
+		checkNoOffer(t, "newer_index", dataDir, "this index was made by a newer xs")
+	})
+
+	t.Run("broken_index", func(t *testing.T) {
+		home := testkit.Env(t)
+		dataDir := filepath.Join(home, ".local", "share", "xs")
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dataDir, index.FileName), []byte("not a sqlite database"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		checkNoOffer(t, "broken_index", dataDir, "")
+	})
+
+	t.Run("unreadable_leave_out_list", func(t *testing.T) {
+		home := testkit.Env(t)
+		dataDir := filepath.Join(home, ".local", "share", "xs")
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dataDir, "left-out.json"), []byte(`["secret-rel/dir"]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		checkNoOffer(t, "unreadable_leave_out_list", dataDir, "the leave-out list can't be read, so nothing is shown")
+	})
+
+	t.Run("wrong_flag_before_offer", func(t *testing.T) {
+		testkit.Env(t)
+		for _, tc := range []struct {
+			name string
+			fn   func(IO) int
+		}{
+			{"search", func(io IO) int { return Search(ctx, io, []string{"--nosuchflag", "word"}) }},
+			{"recent", func(io IO) int { return Recent(ctx, io, []string{"--nosuchflag"}) }},
+			{"show", func(io IO) int { return Show(ctx, io, []string{"--nosuchflag", "claude:s1"}) }},
+		} {
+			code, out, errOut := runBoth(t, tc.fn)
+			if code != ExitUsage {
+				t.Errorf("wrong_flag/%s: code=%d, want %d (out=%q err=%q)", tc.name, code, ExitUsage, out, errOut)
+			}
+			if strings.Contains(out+errOut, "isn't set up yet") {
+				t.Errorf("wrong_flag/%s: unexpectedly offered setup: out=%q err=%q", tc.name, out, errOut)
+			}
+		}
+	})
+}
+
+func TestOfferSetupYesVariants(t *testing.T) {
+	ctx := context.Background()
+	for _, ans := range []string{"\n", "y\n", "Y\n", "yes\n", "YES\n"} {
+		t.Run(strings.TrimSpace(ans), func(t *testing.T) {
+			home := testkit.Env(t)
+			proj := filepath.Join(home, ".claude", "projects")
+			dir := filepath.Join(proj, "-workspace-alpha")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			line := `{"type":"user","sessionId":"s1","timestamp":"2026-01-10T09:00:00Z","cwd":"/workspace/alpha","message":{"role":"user","content":"hello"}}` + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "s1.jsonl"), []byte(line), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeSettings(t, home, config.Config{
+				DataDir: filepath.Join(home, ".local", "share", "xs"),
+				Sources: []config.Source{{Name: "claude", Kind: "claude", Path: proj}},
+			})
+			tm := tmfake.New()
+			orig := setupTimer
+			setupTimer = func() timer.Timer { return tm }
+			t.Cleanup(func() { setupTimer = orig })
+
+			slave, readOut := ptyOut(t)
+			var errBuf bytes.Buffer
+			proceed := OfferSetup(ctx, IO{In: testkit.TerminalAnswers(t, ans, "y\n", "n\n"), Out: slave, Err: &errBuf})
+			out := readOut()
+			if !proceed || !tm.Installed() {
+				t.Fatalf("ans=%q: proceed=%v installed=%v out=%q err=%q", ans, proceed, tm.Installed(), out, errBuf.String())
+			}
+			if !strings.Contains(out, "xs isn't set up yet. Do it now? [Y/n] ") {
+				t.Errorf("ans=%q: missing prompt:\n%s", ans, out)
+			}
+		})
+	}
+}
+
+func TestOfferSetupNoVariants(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		ans  string
+	}{
+		{"n", "n\n"},
+		{"x", "x\n"},
+		{"space", " \n"},
+		{"eof", "\x04"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := testkit.Env(t)
+			proj := filepath.Join(home, ".claude", "projects")
+			dir := filepath.Join(proj, "-workspace-alpha")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			line := `{"type":"user","sessionId":"s1","timestamp":"2026-01-10T09:00:00Z","cwd":"/workspace/alpha","message":{"role":"user","content":"hello"}}` + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "s1.jsonl"), []byte(line), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dataDir := filepath.Join(home, ".local", "share", "xs")
+			writeSettings(t, home, config.Config{
+				DataDir: dataDir,
+				Sources: []config.Source{{Name: "claude", Kind: "claude", Path: proj}},
+			})
+			tm := tmfake.New()
+			orig := setupTimer
+			setupTimer = func() timer.Timer { return tm }
+			t.Cleanup(func() { setupTimer = orig })
+
+			slave, readOut := ptyOut(t)
+			var errBuf bytes.Buffer
+			proceed := OfferSetup(ctx, IO{In: testkit.TerminalAnswers(t, tc.ans), Out: slave, Err: &errBuf})
+			out := readOut()
+			if !proceed || tm.Installed() {
+				t.Fatalf("ans=%q: proceed=%v installed=%v out=%q err=%q", tc.ans, proceed, tm.Installed(), out, errBuf.String())
+			}
+			if !strings.Contains(out, "xs isn't set up yet. Do it now? [Y/n] ") {
+				t.Errorf("ans=%q: missing prompt:\n%s", tc.ans, out)
+			}
+			if strings.Contains(out, "Continue? [Y/n]") {
+				t.Errorf("ans=%q: unexpectedly started setup:\n%s", tc.ans, out)
+			}
+			if _, err := os.Lstat(dataDir); !os.IsNotExist(err) {
+				t.Errorf("ans=%q: dataDir should not exist, stat err=%v", tc.ans, err)
+			}
+		})
+	}
+}
+
+func TestOfferAndRunSetupSharesBufferedReader(t *testing.T) {
+	ctx := context.Background()
+	home := testkit.Env(t)
+	proj := filepath.Join(home, ".claude", "projects")
+	dir := filepath.Join(proj, "-workspace-alpha")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"user","sessionId":"s1","timestamp":"2026-01-10T09:00:00Z","cwd":"/workspace/alpha","message":{"role":"user","content":"hello"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "s1.jsonl"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeSettings(t, home, config.Config{
+		DataDir: filepath.Join(home, ".local", "share", "xs"),
+		Sources: []config.Source{{Name: "claude", Kind: "claude", Path: proj}},
+	})
+	tm := tmfake.New()
+	orig := setupTimer
+	setupTimer = func() timer.Timer { return tm }
+	t.Cleanup(func() { setupTimer = orig })
+
+	var out, errBuf bytes.Buffer
+	ran, hasIndex := offerAndRunSetup(ctx, IO{In: strings.NewReader("\n\n\n"), Out: &out, Err: &errBuf})
+	if !ran || !hasIndex || !tm.Installed() {
+		t.Fatalf("ran=%v hasIndex=%v installed=%v out=%q err=%q", ran, hasIndex, tm.Installed(), out.String(), errBuf.String())
+	}
+	claudeMD := filepath.Join(home, ".claude", "CLAUDE.md")
+	if _, err := os.Stat(claudeMD); err != nil {
+		t.Fatalf("CLAUDE.md missing (reader did not share buffered input): %v\nout:\n%s", err, out.String())
 	}
 }

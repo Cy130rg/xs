@@ -1029,3 +1029,33 @@ func TestCollectMainGoneOutput(t *testing.T) {
 		t.Fatalf("Collect(2) stdout=%q stderr=%q, want %q", out.String(), errBuf.String(), wantTwo)
 	}
 }
+
+func TestIsTerminalDevNull(t *testing.T) {
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	defer func() { _ = devNull.Close() }()
+	if isTerminal(devNull) {
+		t.Errorf("isTerminal(%s) = true, want false", os.DevNull)
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	if isTerminal(w) {
+		t.Error("isTerminal(pipe) = true, want false")
+	}
+
+	var buf bytes.Buffer
+	if isTerminal(&buf) {
+		t.Error("isTerminal(bytes.Buffer) = true, want false")
+	}
+
+	term := testkit.Terminal(t, "")
+	if !isTerminal(term) {
+		t.Error("isTerminal(pty) = false, want true")
+	}
+}

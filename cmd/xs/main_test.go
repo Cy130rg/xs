@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"xs/internal/ask"
 	"xs/internal/cmd"
 	"xs/internal/core"
 	"xs/internal/testkit"
@@ -298,4 +300,358 @@ func TestRunHelpSubcommand(t *testing.T) {
 		!strings.Contains(errBuf.String(), `To search for the word "help": xs search help ...`) {
 		t.Errorf("help bogus out=%q err=%q", out.String(), errBuf.String())
 	}
+}
+
+func prepOfferHome(t *testing.T) (home, dataDir, claudeMD string) {
+	t.Helper()
+	home = testkit.Env(t)
+	dataDir = filepath.Join(home, ".local", "share", "xs")
+	workDir := filepath.Join(home, "work")
+	projDir := filepath.Join(home, ".claude", "projects", "-workspace-alpha")
+	for _, d := range []string{workDir, projDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line := `{"type":"user","sessionId":"sess-1","timestamp":"2026-01-10T09:00:00Z","cwd":"` + workDir + `","message":{"role":"user","content":"Check the lanternword config."}}` + "\n"
+	if err := os.WriteFile(filepath.Join(projDir, "sess-1.jsonl"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeBin := t.TempDir()
+	for _, tool := range []string{"systemctl", "launchctl"} {
+		p := filepath.Join(fakeBin, tool)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", fakeBin)
+	t.Chdir(workDir)
+	return home, dataDir, filepath.Join(home, ".claude", "CLAUDE.md")
+}
+
+func offerCommandCases() []struct {
+	name          string
+	args          []string
+	wantDecline   int
+	wantDeclineIn string
+	declineOnErr  bool
+} {
+	return []struct {
+		name          string
+		args          []string
+		wantDecline   int
+		wantDeclineIn string
+		declineOnErr  bool
+	}{
+		{"bare_xs", nil, cmd.ExitUsage, "Commands:", true},
+		{"search", []string{"lanternword"}, cmd.ExitFail, `nothing collected yet; run "xs setup"`, true},
+		{"recent", []string{"recent"}, cmd.ExitFail, `nothing collected yet; run "xs setup"`, true},
+		{"show", []string{"show", "claude:sess-1"}, cmd.ExitFail, `nothing collected yet; run "xs setup"`, true},
+	}
+}
+
+func TestOfferSetupEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name     string
+		args     []string
+		wantCode int
+		wantOut  []string
+		wantErr  []string
+	}{
+		{
+			name:     "bare_xs",
+			args:     nil,
+			wantCode: cmd.ExitUsage,
+			wantErr:  []string{"Commands:"},
+		},
+		{
+			name:     "search",
+			args:     []string{"lanternword"},
+			wantCode: cmd.ExitOK,
+			wantOut:  []string{"SESSION claude:sess-1", "lanternword"},
+		},
+		{
+			name:     "recent",
+			args:     []string{"recent"},
+			wantCode: cmd.ExitOK,
+			wantOut:  []string{"SESSION claude:sess-1"},
+		},
+		{
+			name:     "show",
+			args:     []string{"show", "claude:sess-1"},
+			wantCode: cmd.ExitOK,
+			wantOut:  []string{"SESSION claude:sess-1", "TURN #0 user", "lanternword"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, dataDir, claudeMD := prepOfferHome(t)
+			slave, readOut := ptyOut(t)
+			var errBuf bytes.Buffer
+			code := run(ctx, cmd.IO{In: testkit.TerminalAnswers(t, "\n", "\n", "\n"), Out: slave, Err: &errBuf}, tc.args)
+			out := readOut()
+			errStr := errBuf.String()
+			if code != tc.wantCode {
+				t.Fatalf("code=%d, want %d\nout:\n%s\nerr:\n%s", code, tc.wantCode, out, errStr)
+			}
+			for _, want := range []string{
+				"xs isn't set up yet. Do it now? [Y/n] ",
+				"Continue? [Y/n] ",
+				"1 session is searchable now.\nThe timer is on.\nTry: xs -A WORDS\n",
+				"Add it? [Y/n] ",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("stdout missing %q:\n%s", want, out)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(dataDir, "index.db")); err != nil {
+				t.Errorf("index missing after setup: %v", err)
+			}
+			if _, err := os.Stat(claudeMD); err != nil {
+				t.Errorf("CLAUDE.md missing (shared reader lost Enter?): %v", err)
+			}
+			for _, want := range tc.wantOut {
+				if !strings.Contains(out, want) {
+					t.Errorf("stdout missing command output %q:\n%s", want, out)
+				}
+			}
+			for _, want := range tc.wantErr {
+				if !strings.Contains(errStr, want) {
+					t.Errorf("stderr missing command output %q:\n%s", want, errStr)
+				}
+			}
+		})
+	}
+}
+
+func TestOfferSetupDeclinedAndSetupRefused(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range offerCommandCases() {
+		for _, ans := range []struct {
+			name  string
+			typed string
+		}{
+			{"n", "n\n"},
+			{"x", "x\n"},
+			{"space", " \n"},
+			{"eof", "\x04"},
+		} {
+			t.Run(tc.name+"/decline_"+ans.name, func(t *testing.T) {
+				_, dataDir, _ := prepOfferHome(t)
+				slave, readOut := ptyOut(t)
+				var errBuf bytes.Buffer
+				code := run(ctx, cmd.IO{In: testkit.TerminalAnswers(t, ans.typed), Out: slave, Err: &errBuf}, tc.args)
+				out := readOut()
+				errStr := errBuf.String()
+				if code != tc.wantDecline {
+					t.Fatalf("code=%d, want %d\nout:\n%s\nerr:\n%s", code, tc.wantDecline, out, errStr)
+				}
+				if !strings.Contains(out, "xs isn't set up yet. Do it now? [Y/n] ") {
+					t.Errorf("missing offer prompt:\n%s", out)
+				}
+				target := errStr
+				if !tc.declineOnErr {
+					target = out
+				}
+				if !strings.Contains(target, tc.wantDeclineIn) {
+					t.Errorf("missing %q in %q", tc.wantDeclineIn, target)
+				}
+				if _, err := os.Lstat(dataDir); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("dataDir should not exist, stat err=%v", err)
+				}
+			})
+		}
+
+		t.Run(tc.name+"/enter_then_n", func(t *testing.T) {
+			_, dataDir, _ := prepOfferHome(t)
+			slave, readOut := ptyOut(t)
+			var errBuf bytes.Buffer
+			code := run(ctx, cmd.IO{In: testkit.TerminalAnswers(t, "\n", "n\n"), Out: slave, Err: &errBuf}, tc.args)
+			out := readOut()
+			errStr := errBuf.String()
+			if code != cmd.ExitFail {
+				t.Fatalf("code=%d, want %d\nout:\n%s\nerr:\n%s", code, cmd.ExitFail, out, errStr)
+			}
+			all := out + errStr
+			if got := strings.Count(all, "Nothing was copied"); got != 1 {
+				t.Errorf("Nothing was copied count=%d, want 1\nout:\n%s\nerr:\n%s", got, out, errStr)
+			}
+			if strings.Contains(all, "nothing collected yet") {
+				t.Errorf("unexpected second message:\nout:\n%s\nerr:\n%s", out, errStr)
+			}
+			if tc.name == "bare_xs" && strings.Contains(all, "Commands:") {
+				t.Errorf("unexpected usage printed after refused setup:\nout:\n%s\nerr:\n%s", out, errStr)
+			}
+			if _, err := os.Lstat(dataDir); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("dataDir should not exist, stat err=%v", err)
+			}
+		})
+	}
+}
+
+func TestOfferSetupRequiresBothTerminals(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range offerCommandCases() {
+		t.Run(tc.name+"/only_stdin_tty", func(t *testing.T) {
+			_, dataDir, _ := prepOfferHome(t)
+			var out, errBuf bytes.Buffer
+			code := run(ctx, cmd.IO{In: testkit.Terminal(t, "\n"), Out: &out, Err: &errBuf}, tc.args)
+			if code != tc.wantDecline || strings.Contains(out.String()+errBuf.String(), "isn't set up yet") {
+				t.Fatalf("code=%d (want %d) out=%q err=%q", code, tc.wantDecline, out.String(), errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), tc.wantDeclineIn) {
+				t.Errorf("err=%q, want %q", errBuf.String(), tc.wantDeclineIn)
+			}
+			if _, err := os.Lstat(dataDir); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("dataDir should not exist, stat err=%v", err)
+			}
+		})
+
+		t.Run(tc.name+"/only_stdout_tty", func(t *testing.T) {
+			_, dataDir, _ := prepOfferHome(t)
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = w.WriteString("\n")
+			_ = w.Close()
+			defer func() { _ = r.Close() }()
+			slave, readOut := ptyOut(t)
+			var errBuf bytes.Buffer
+			code := run(ctx, cmd.IO{In: r, Out: slave, Err: &errBuf}, tc.args)
+			out := readOut()
+			if code != tc.wantDecline || strings.Contains(out+errBuf.String(), "isn't set up yet") {
+				t.Fatalf("code=%d (want %d) out=%q err=%q", code, tc.wantDecline, out, errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), tc.wantDeclineIn) {
+				t.Errorf("err=%q, want %q", errBuf.String(), tc.wantDeclineIn)
+			}
+			if _, err := os.Lstat(dataDir); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("dataDir should not exist, stat err=%v", err)
+			}
+		})
+
+		t.Run(tc.name+"/neither_tty", func(t *testing.T) {
+			_, dataDir, _ := prepOfferHome(t)
+			var out, errBuf bytes.Buffer
+			code := run(ctx, cmd.IO{In: strings.NewReader("\n"), Out: &out, Err: &errBuf}, tc.args)
+			if code != tc.wantDecline || strings.Contains(out.String()+errBuf.String(), "isn't set up yet") {
+				t.Fatalf("code=%d (want %d) out=%q err=%q", code, tc.wantDecline, out.String(), errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), tc.wantDeclineIn) {
+				t.Errorf("err=%q, want %q", errBuf.String(), tc.wantDeclineIn)
+			}
+			if _, err := os.Lstat(dataDir); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("dataDir should not exist, stat err=%v", err)
+			}
+		})
+
+		t.Run(tc.name+"/stdout_devnull", func(t *testing.T) {
+			_, dataDir, _ := prepOfferHome(t)
+			devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = devNull.Close() }()
+			var errBuf bytes.Buffer
+			code := run(ctx, cmd.IO{In: testkit.Terminal(t, "\n"), Out: devNull, Err: &errBuf}, tc.args)
+			if code != tc.wantDecline || strings.Contains(errBuf.String(), "isn't set up yet") {
+				t.Fatalf("code=%d (want %d) err=%q", code, tc.wantDecline, errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), tc.wantDeclineIn) {
+				t.Errorf("err=%q, want %q", errBuf.String(), tc.wantDeclineIn)
+			}
+			if _, err := os.Lstat(dataDir); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("dataDir should not exist, stat err=%v", err)
+			}
+		})
+	}
+}
+
+func TestOfferSetupPreTypedEntersDoNotAnswer(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("three_enters_before_start", func(t *testing.T) {
+		_, dataDir, claudeMD := prepOfferHome(t)
+		keys, term := testkit.OpenTerminal(t)
+		if _, err := keys.WriteString("\n\n\n"); err != nil {
+			t.Fatalf("type ahead: %v", err)
+		}
+		origWait, origAfter := ask.Wait, ask.AfterClear
+		ask.Wait = 0
+		cleared := 0
+		ask.AfterClear = func() {
+			cleared++
+			_, _ = keys.WriteString("\x04")
+		}
+		t.Cleanup(func() {
+			ask.Wait = origWait
+			ask.AfterClear = origAfter
+		})
+
+		slave, readOut := ptyOut(t)
+		var errBuf bytes.Buffer
+		code := run(ctx, cmd.IO{In: term, Out: slave, Err: &errBuf}, []string{"lanternword"})
+		out := readOut()
+		if cleared != 1 {
+			t.Fatalf("AfterClear calls = %d, want 1", cleared)
+		}
+		if code != cmd.ExitFail {
+			t.Fatalf("code = %d, want %d\nout:\n%s\nerr:\n%s", code, cmd.ExitFail, out, errBuf.String())
+		}
+		if !strings.Contains(out, "xs isn't set up yet. Do it now? [Y/n] ") {
+			t.Errorf("missing offer prompt:\n%s", out)
+		}
+		if strings.Contains(out, "Continue? [Y/n]") || strings.Contains(out, "Add it? [Y/n]") {
+			t.Errorf("pre-typed Enter answered a question:\n%s", out)
+		}
+		if _, err := os.Lstat(dataDir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("dataDir should not exist, stat err=%v", err)
+		}
+		if _, err := os.Lstat(claudeMD); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("CLAUDE.md should not exist, stat err=%v", err)
+		}
+	})
+
+	t.Run("extra_enters_after_first_prompt_do_not_answer_second", func(t *testing.T) {
+		_, dataDir, claudeMD := prepOfferHome(t)
+		keys, term := testkit.OpenTerminal(t)
+		origWait, origAfter := ask.Wait, ask.AfterClear
+		ask.Wait = 0
+		cleared := 0
+		ask.AfterClear = func() {
+			cleared++
+			if cleared == 1 {
+				_, _ = keys.WriteString("\n\n\n")
+				return
+			}
+			_, _ = keys.WriteString("\x04")
+		}
+		t.Cleanup(func() {
+			ask.Wait = origWait
+			ask.AfterClear = origAfter
+		})
+
+		slave, readOut := ptyOut(t)
+		var errBuf bytes.Buffer
+		code := run(ctx, cmd.IO{In: term, Out: slave, Err: &errBuf}, []string{"lanternword"})
+		out := readOut()
+		if cleared != 2 {
+			t.Fatalf("AfterClear calls = %d, want 2", cleared)
+		}
+		if code != cmd.ExitFail {
+			t.Fatalf("code = %d, want %d\nout:\n%s\nerr:\n%s", code, cmd.ExitFail, out, errBuf.String())
+		}
+		if strings.Contains(out, "Add it? [Y/n]") {
+			t.Errorf("buffered Enters answered Continue?:\n%s", out)
+		}
+		if _, err := os.Lstat(dataDir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("dataDir should not exist, stat err=%v", err)
+		}
+		if _, err := os.Lstat(claudeMD); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("CLAUDE.md should not exist, stat err=%v", err)
+		}
+	})
 }

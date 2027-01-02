@@ -32,7 +32,7 @@ binary with no server, no account, and no network calls.
 | `internal/search` | Filter validation, room resolution with left-out checks, full-text search, recent list, and session show |
 | `internal/forget` | Erase sessions by ID or folder across all storage forms and record forgotten IDs |
 | `internal/setup` | Interactive setup, git-checkout refusal, prompt before copying, initial collect, and timer installation |
-| `internal/cmd` | Command handlers, shared filter flag parsing, index opening, text/`--json` sanitization and framing, and source wiring; `Setup` offers to add xs's lines to the AI tools' instructions files |
+| `internal/cmd` | Command handlers, shared filter flag parsing, index opening (which offers setup in a terminal when there is no index), text/`--json` sanitization and framing, and source wiring; `Setup` offers to add xs's lines to the AI tools' instructions files |
 | `internal/testkit` | Isolated `Env`, controllable `Clock`, synthetic `Transcripts`, full-byte `NoSecretIn`, `Terminal` with typed text |
 | `internal/e2e` | End-to-end test running the built `xs` binary from an empty home with a fake `systemctl` |
 
@@ -52,8 +52,8 @@ flowchart LR
 ```
 
 1. A command acquires the single lock in `internal/lock` before modifying raw
-   files or the index (`internal/setup` acquires it only after `"yes"`, via
-   `collect`).
+   files or the index (`internal/setup` acquires it only after the person says
+   yes, via `collect`).
 2. `internal/collect` loads secret files, the forgotten list, and the leave-out
    list; checks the PBKDF2 rules/secrets fingerprint in `collect.json`
    (rewriting copies via `raw.Rewrite` and rebuilding via `rebuild.Run` if

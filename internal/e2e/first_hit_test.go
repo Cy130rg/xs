@@ -204,7 +204,7 @@ func TestFirstHit(t *testing.T) {
 	}
 
 	// Step A: xs setup with "no", then with "yes".
-	stdout, stderr, code := runXS("no\n", "setup")
+	stdout, stderr, code := runSetupInteractive(t, binPath, xsEnv, home, []string{"no\n"}, "setup")
 	t.Logf("setup no: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 	if code != 1 {
 		t.Fatalf("xs setup (no): exit = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
@@ -225,7 +225,7 @@ func TestFirstHit(t *testing.T) {
 	}
 	checkProbeOnly("xs setup (piped yes)")
 
-	stdout, stderr, code = runXS("yes\n", "setup")
+	stdout, stderr, code = runSetupInteractive(t, binPath, xsEnv, home, []string{"yes\n"}, "setup")
 	t.Logf("setup yes: exit=%d stderr=%q", code, stderr)
 	if code != 0 {
 		t.Fatalf("xs setup (yes): exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
@@ -234,17 +234,13 @@ func TestFirstHit(t *testing.T) {
 	if !ok {
 		t.Fatalf("xs setup (yes): the lines for the AI's instructions file are missing:\n%s", stdout)
 	}
-	lines := strings.Split(setupOut, "\n")
-	if len(lines) < 2 || lines[len(lines)-1] != "The timer is on. Try: xs WORDS -A" || !strings.HasPrefix(lines[len(lines)-2], "SESSION ") {
-		t.Fatalf("xs setup (yes): expected SESSION line followed by timer line, got:\n%s", stdout)
+	wantSummary := "4 sessions are searchable now.\nThe timer is on.\nTry: xs -A WORDS"
+	if !strings.HasSuffix(setupOut, wantSummary) {
+		t.Fatalf("xs setup (yes): expected suffix %q, got:\n%s", wantSummary, stdout)
 	}
-	_, recentTail, ok := strings.Cut(setupOut, "xs: Past session transcripts")
-	if !ok {
-		t.Fatalf("xs setup (yes): missing notice before session list:\n%s", stdout)
-	}
-	for _, wantID := range []string{"claude:sess-alpha-1", "claude:sess-beta-1"} {
-		if !strings.Contains(recentTail, wantID) {
-			t.Fatalf("xs setup (yes): trailing sessions missing %s:\n%s", wantID, recentTail)
+	for _, line := range strings.Split(setupOut, "\n") {
+		if strings.HasPrefix(line, "SESSION ") {
+			t.Fatalf("xs setup (yes): unexpected SESSION line:\n%s", stdout)
 		}
 	}
 	sysLogBytes, err := os.ReadFile(systemctlLog)

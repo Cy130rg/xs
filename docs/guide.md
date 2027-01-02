@@ -10,7 +10,7 @@ This page takes you from having [installed](install.md) `xs` to using it every d
    xs leave-out ~/private-notes
    ```
 
-2. **Set it up.** Run `xs setup` in a terminal window. Running it with `!` inside an AI session doesn't work. It shows what it found and what it will do, including the folder of each AI tool and the number of sessions in it. A 0 is fine for a tool you don't use. Nothing is copied before you type `yes`. The first run reads all your old sessions, so it can take a few minutes. At the end it asks whether to tell your AI about `xs`. Say yes, or your AI won't know that it can search.
+2. **Set it up.** Run `xs setup` in a terminal window. Running it with `!` inside an AI session doesn't work. It shows what it found and what it will do, including the folder of each AI tool and the number of sessions in it. A 0 is fine for a tool you don't use. Nothing is copied before you answer yes, but pressing Enter is a yes too, so read before you press it. If you still have a private folder to keep out, answer `n`, go back to step 1, and run `xs setup` again. The first run reads all your old sessions, so it can take a few minutes. At the end it asks whether to tell your AI about `xs`. Say yes, or your AI won't know that it can search.
 
 3. **Look at what came in,** then search for something you remember:
 
@@ -76,10 +76,11 @@ xs: last complete collect: 03-02 09:14 (26h ago). Run xs collect to see why.
 | You see | Why | Do this |
 |---|---|---|
 | `xs: command not found` | `~/.local/bin` isn't in your `PATH` | add the line that `install.sh` printed to your shell's startup file |
-| `nothing collected yet; run "xs setup"` | setup never ran, you didn't type `yes`, or the index file is gone | run `xs setup` |
+| `xs isn't set up yet. Do it now? [Y/n]` | setup never ran, you answered no, or the index file is gone | press Enter and go through the setup. After it, `xs` goes on with the command you typed. If you still have a private folder to keep out, answer `n` and start with [the first ten minutes](#the-first-ten-minutes) |
+| `nothing collected yet; run "xs setup"` | the same, but you answered `n`, or a script or your AI ran the command, so `xs` couldn't ask you | run `xs setup` in a terminal window |
 | `No sessions found` | you haven't used your AI tool on this computer yet | use your AI tool once, then run `xs setup` again |
 | `nothing here, 4 hits in other folders; add -A` | the hits are in other folders | add `-A` |
-| `nothing found`, but you're sure it's there | the session used another word, the folder is left out, the word was taken for a secret, or the last collect did not finish | try fewer or other words; check `xs leave-out --list`; look at the line under the notice, which says how new the data is |
+| `nothing found`, but you're sure it's there | the session used another word, the folder is left out, the word was taken for a secret, or the last collect did not finish | try fewer or other words, or the start of a word with a star, such as `xs -A 'cook*'`; check `xs leave-out --list`; look at the line under the notice, which says how new the data is |
 | `last complete collect: ... ago` | collecting fails | run `xs collect` and read the message |
 | `the source folder ... is gone` | you removed that AI tool together with its sessions, or its folder has moved | if you removed it, make the folder again, empty, with `mkdir -p` and the path from the message; what `xs` had from it stays. If it moved, write the new path under `sources` in the [settings](settings.md) |
 | `load secrets ...: no such file or directory` | a file listed in `secret_files` is gone. `xs` stops, because it can no longer take those passwords out | correct the path in the settings, or take the line out if those passwords are no longer in use |

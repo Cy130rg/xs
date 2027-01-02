@@ -62,6 +62,9 @@ func writeUsage(w io.Writer) {
 
 func run(ctx context.Context, streams cmd.IO, args []string) int {
 	if len(args) == 0 {
+		if !cmd.OfferSetup(ctx, streams) {
+			return cmd.ExitFail
+		}
 		writeUsage(streams.Err)
 		return cmd.ExitUsage
 	}

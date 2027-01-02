@@ -105,11 +105,14 @@ func TestRunAnswersAndWritesNothingBeforeYes(t *testing.T) {
 		{"y", strings.NewReader("y\n"), true},
 		{"Y", strings.NewReader("Y\n"), true},
 		{"Yes", strings.NewReader("Yes\n"), true},
-		{"YES", strings.NewReader("YES\n"), false},
+		{"YES", strings.NewReader("YES\n"), true},
 		{"leading_space", strings.NewReader(" yes\n"), false},
 		{"trailing_space", strings.NewReader("yes \n"), false},
+		{"space_then_letters", strings.NewReader(" a\n"), false},
+		{"n", strings.NewReader("n\n"), false},
+		{"q", strings.NewReader("q\n"), false},
 		{"no", strings.NewReader("no\n"), false},
-		{"empty_line", strings.NewReader("\n"), false},
+		{"empty_line", strings.NewReader("\n"), true},
 		{"empty_input", strings.NewReader(""), false},
 		{"nil_reader", nil, false},
 	} {
@@ -132,19 +135,74 @@ func TestRunAnswersAndWritesNothingBeforeYes(t *testing.T) {
 			done, err := Run(ctx, cfg, paths, []source.Source{src}, tm, func(context.Context) bool {
 				called = true
 				return true
-			}, tc.in, &out)
+			}, tc.in, nil, &out)
 			if err != nil {
 				t.Fatalf("Run() error = %v", err)
 			}
 			if done != tc.want || called != tc.want || tm.Installed() != tc.want {
 				t.Fatalf("done=%v called=%v installed=%v, want %v", done, called, tm.Installed(), tc.want)
 			}
+			if !strings.Contains(out.String(), "Continue? [Y/n] ") || strings.Contains(out.String(), `Type "yes"`) {
+				t.Errorf("output = %q, want Continue? [Y/n] prompt", out.String())
+			}
 			if !tc.want && !strings.Contains(out.String(), "Nothing was copied and no timer was installed.") {
 				t.Errorf("output = %q, want nothing copied message", out.String())
+			}
+			if tc.name == "empty_input" || tc.name == "nil_reader" {
+				if !strings.Contains(out.String(), "and answer there;") || strings.Contains(out.String(), `type "yes" there`) {
+					t.Errorf("output = %q, want 'and answer there;'", out.String())
+				}
 			}
 			after := dirNames(t, home)
 			if !reflect.DeepEqual(before, after) {
 				t.Errorf("home changed from %v to %v", before, after)
+			}
+		})
+	}
+}
+
+func TestRunSecretFileWording(t *testing.T) {
+	ctx := context.Background()
+	mod := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{
+			name: "zero",
+			want: "- scrub known key formats first (this still misses some secrets)\n",
+		},
+		{
+			name:  "one",
+			files: []string{"/fake/s1.env"},
+			want:  "- scrub known key formats and 1 secret file first (this still misses some secrets)\n",
+		},
+		{
+			name:  "three",
+			files: []string{"/fake/s1.env", "/fake/s2.env", "/fake/s3.env"},
+			want:  "- scrub known key formats and 3 secret files first (this still misses some secrets)\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := testkit.Env(t)
+			paths := config.Paths{
+				Settings: filepath.Join(home, ".config", "xs"),
+				Data:     filepath.Join(home, ".local", "share", "xs"),
+			}
+			cfg := config.Config{
+				DataDir:     paths.Data,
+				SecretFiles: tc.files,
+				Sources:     []config.Source{{Name: "claude", Kind: "claude", Path: filepath.Join(home, "proj")}},
+			}
+			var out bytes.Buffer
+			done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, tmfake.New(), func(context.Context) bool { return true }, strings.NewReader("n\n"), nil, &out)
+			if err != nil || done {
+				t.Fatalf("done=%v err=%v, want false/nil", done, err)
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Errorf("output missing %q:\n%s", tc.want, out.String())
 			}
 		})
 	}
@@ -216,7 +274,7 @@ func TestRunGitCheckoutRefusal(t *testing.T) {
 				done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, tm, func(context.Context) bool {
 					called = true
 					return true
-				}, strings.NewReader("yes\n"), &out)
+				}, strings.NewReader("yes\n"), nil, &out)
 				if err == nil {
 					t.Fatalf("expected error for %s/%s", kind, place)
 				}
@@ -235,7 +293,7 @@ func TestRunGitCheckoutRefusal(t *testing.T) {
 
 	t.Run("relative_data_dir", func(t *testing.T) {
 		var out bytes.Buffer
-		done, err := Run(ctx, config.Config{DataDir: "relative/dir"}, config.Paths{Settings: "/s"}, nil, tmfake.New(), func(context.Context) bool { return true }, nil, &out)
+		done, err := Run(ctx, config.Config{DataDir: "relative/dir"}, config.Paths{Settings: "/s"}, nil, tmfake.New(), func(context.Context) bool { return true }, nil, nil, &out)
 		if err == nil || done || out.Len() != 0 {
 			t.Fatalf("done=%v err=%v out=%q", done, err, out.String())
 		}
@@ -248,7 +306,7 @@ func TestRunGitCheckoutRefusal(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		done, err := Run(ctx, config.Config{DataDir: link}, config.Paths{Settings: "/s"}, nil, tmfake.New(), func(context.Context) bool { return true }, nil, &out)
+		done, err := Run(ctx, config.Config{DataDir: link}, config.Paths{Settings: "/s"}, nil, tmfake.New(), func(context.Context) bool { return true }, nil, nil, &out)
 		if err == nil || done || out.Len() != 0 {
 			t.Fatalf("done=%v err=%v out=%q", done, err, out.String())
 		}
@@ -290,7 +348,7 @@ func TestRunGitCheckoutRefusal(t *testing.T) {
 				done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, tm, func(context.Context) bool {
 					called = true
 					return true
-				}, strings.NewReader("yes\n"), &out)
+				}, strings.NewReader("yes\n"), nil, &out)
 				if err == nil {
 					t.Fatalf("expected error for %q", tc.dataDir)
 				}
@@ -331,7 +389,7 @@ func TestRunGitCheckoutRefusal(t *testing.T) {
 		done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, tm, func(context.Context) bool {
 			called = true
 			return true
-		}, strings.NewReader("yes\n"), &out)
+		}, strings.NewReader("yes\n"), nil, &out)
 		if err == nil {
 			t.Fatal("expected error for symlink inside git checkout pointing outside")
 		}
@@ -354,7 +412,7 @@ func TestRunGitCheckoutRefusal(t *testing.T) {
 				cfg := config.Config{DataDir: dataDir, Sources: []config.Source{{Name: "claude", Path: "/src"}}}
 				tm := tmfake.New()
 				var out bytes.Buffer
-				done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, tm, func(context.Context) bool { return true }, strings.NewReader("yes\n"), &out)
+				done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, tm, func(context.Context) bool { return true }, strings.NewReader("yes\n"), nil, &out)
 				if err != nil || !done || !tm.Installed() {
 					t.Fatalf("name=%q: done=%v err=%v installed=%v", name, done, err, tm.Installed())
 				}
@@ -369,7 +427,7 @@ func TestRunGitCheckoutRefusal(t *testing.T) {
 		cfg := config.Config{DataDir: dataDir, Sources: []config.Source{{Name: "claude", Path: "/src"}}}
 		tm := tmfake.New()
 		var out bytes.Buffer
-		done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, tm, func(context.Context) bool { return true }, strings.NewReader("yes\n"), &out)
+		done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, tm, func(context.Context) bool { return true }, strings.NewReader("yes\n"), nil, &out)
 		if err != nil || !done || !tm.Installed() {
 			t.Fatalf("done=%v err=%v installed=%v", done, err, tm.Installed())
 		}
@@ -397,7 +455,7 @@ func TestRunNoSessionsAndFailingList(t *testing.T) {
 		done, err := Run(ctx, cfg, paths, []source.Source{srcfake.New("alpha", false), srcfake.New("beta", false)}, tm, func(context.Context) bool {
 			called = true
 			return true
-		}, strings.NewReader("yes\n"), &out)
+		}, strings.NewReader("yes\n"), nil, &out)
 		if err != nil || done || called || tm.Installed() {
 			t.Fatalf("done=%v err=%v called=%v installed=%v", done, err, called, tm.Installed())
 		}
@@ -428,7 +486,7 @@ func TestRunNoSessionsAndFailingList(t *testing.T) {
 		done, err := Run(ctx, cfg, paths, []source.Source{bad, good}, tm, func(context.Context) bool {
 			called = true
 			return true
-		}, strings.NewReader("yes\n"), &out)
+		}, strings.NewReader("yes\n"), nil, &out)
 		if err != nil || !done || !called || !tm.Installed() {
 			t.Fatalf("done=%v err=%v called=%v installed=%v", done, err, called, tm.Installed())
 		}
@@ -483,7 +541,7 @@ func TestRunOrderAndErrors(t *testing.T) {
 		done, err := Run(ctx, cfg, paths, sources, tm, func(context.Context) bool {
 			order = append(order, "collect")
 			return true
-		}, strings.NewReader("yes\n"), &out)
+		}, strings.NewReader("yes\n"), nil, &out)
 		if err != nil || !done {
 			t.Fatalf("done=%v err=%v", done, err)
 		}
@@ -496,7 +554,7 @@ func TestRunOrderAndErrors(t *testing.T) {
 		cfg, paths, sources := setup(t)
 		tm := tmfake.New()
 		var out bytes.Buffer
-		done, err := Run(ctx, cfg, paths, sources, tm, func(context.Context) bool { return false }, strings.NewReader("yes\n"), &out)
+		done, err := Run(ctx, cfg, paths, sources, tm, func(context.Context) bool { return false }, strings.NewReader("yes\n"), nil, &out)
 		if !done || !tm.Installed() {
 			t.Fatalf("done=%v installed=%v, want true/true", done, tm.Installed())
 		}
@@ -509,7 +567,7 @@ func TestRunOrderAndErrors(t *testing.T) {
 		cfg, paths, sources := setup(t)
 		tm := hookTimer{install: func(context.Context) error { return fmt.Errorf("wrap: %w", timer.ErrUnsupported) }}
 		var out bytes.Buffer
-		done, err := Run(ctx, cfg, paths, sources, tm, func(context.Context) bool { return true }, strings.NewReader("yes\n"), &out)
+		done, err := Run(ctx, cfg, paths, sources, tm, func(context.Context) bool { return true }, strings.NewReader("yes\n"), nil, &out)
 		if !done || err != nil {
 			t.Fatalf("done=%v err=%v, want true/nil", done, err)
 		}
@@ -523,7 +581,7 @@ func TestRunOrderAndErrors(t *testing.T) {
 		boom := errors.New("systemctl failed")
 		tm := hookTimer{install: func(context.Context) error { return boom }}
 		var out bytes.Buffer
-		done, err := Run(ctx, cfg, paths, sources, tm, func(context.Context) bool { return true }, strings.NewReader("yes\n"), &out)
+		done, err := Run(ctx, cfg, paths, sources, tm, func(context.Context) bool { return true }, strings.NewReader("yes\n"), nil, &out)
 		if !done || !errors.Is(err, boom) || !strings.Contains(err.Error(), "xs setup") {
 			t.Fatalf("done=%v err=%v, want done=true wrapping boom with xs setup advice", done, err)
 		}
@@ -539,7 +597,7 @@ func TestRunEscapesControlCharsInDataDir(t *testing.T) {
 	cfg := config.Config{DataDir: weird, Sources: []config.Source{{Name: "claude", Path: "/src"}}}
 
 	var out bytes.Buffer
-	_, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, tmfake.New(), func(context.Context) bool { return true }, strings.NewReader("no\n"), &out)
+	_, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, tmfake.New(), func(context.Context) bool { return true }, strings.NewReader("no\n"), nil, &out)
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -553,7 +611,7 @@ func TestRunEscapesControlCharsInDataDir(t *testing.T) {
 	}
 	cfg.DataDir = filepath.Join(repo, "sub-\x1b[32m")
 	out.Reset()
-	_, err = Run(ctx, cfg, paths, nil, tmfake.New(), nil, nil, &out)
+	_, err = Run(ctx, cfg, paths, nil, tmfake.New(), nil, nil, nil, &out)
 	if err == nil {
 		t.Fatal("expected git checkout error")
 	}
@@ -602,7 +660,7 @@ func TestRunLaunchdTimerDescription(t *testing.T) {
 			paths := config.Paths{Settings: filepath.Join(home, ".config", "xs"), Data: filepath.Join(home, ".local", "share", "xs")}
 			cfg := config.Config{DataDir: paths.Data, Sources: []config.Source{{Name: "claude", Path: "/src"}}}
 			var out bytes.Buffer
-			done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, timer.NewLaunchd(), func(context.Context) bool { return true }, strings.NewReader("no\n"), &out)
+			done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, timer.NewLaunchd(), func(context.Context) bool { return true }, strings.NewReader("no\n"), nil, &out)
 			if err != nil || done {
 				t.Fatalf("done=%v err=%v, want done=false err=nil", done, err)
 			}
@@ -621,7 +679,7 @@ func TestRunUnsupportedTimerDescription(t *testing.T) {
 	cfg := config.Config{DataDir: paths.Data, Sources: []config.Source{{Name: "claude", Path: "/src"}}}
 
 	var out bytes.Buffer
-	done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, unsupportedTimer{}, func(context.Context) bool { return true }, strings.NewReader("no\n"), &out)
+	done, err := Run(ctx, cfg, paths, []source.Source{oneSessionSource(t, "claude", mod)}, unsupportedTimer{}, func(context.Context) bool { return true }, strings.NewReader("no\n"), nil, &out)
 	if err != nil || done {
 		t.Fatalf("done=%v err=%v, want done=false err=nil", done, err)
 	}

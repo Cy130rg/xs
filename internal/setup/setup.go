@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"xs/internal/ask"
 	"xs/internal/config"
 	"xs/internal/leaveout"
 	"xs/internal/rooms"
@@ -23,7 +24,7 @@ import (
 // It refuses a data folder in a git checkout, lists sources, asks, runs
 // collect, and then installs tm. done is true once collect has been called.
 // A nil in, or one that ends without a line, means that no person can answer.
-func Run(ctx context.Context, cfg config.Config, paths config.Paths, sources []source.Source, tm timer.Timer, collect func(context.Context) bool, in io.Reader, out io.Writer) (done bool, err error) {
+func Run(ctx context.Context, cfg config.Config, paths config.Paths, sources []source.Source, tm timer.Timer, collect func(context.Context) bool, in io.Reader, term *os.File, out io.Writer) (done bool, err error) {
 	if err = ctx.Err(); err != nil {
 		return false, fmt.Errorf("setup: %w", err)
 	}
@@ -74,22 +75,33 @@ func Run(ctx context.Context, cfg config.Config, paths config.Paths, sources []s
 			timerLine = "not collect by itself: the timer needs systemd, which isn't running here, so run xs collect every 15 minutes yourself, for example with cron"
 		}
 	}
-	if _, err = fmt.Fprintf(out, "xs will:\n- copy sessions to %q (readable only by you) and build an index\n- scrub known key formats and %d secret file(s) first (this still misses some secrets)\n- %s\n- send nothing over the network\nFolders containing a %s file are left out. To leave a folder out, stop here and run: xs leave-out DIR\nSettings file: %q\nType \"yes\" to continue: ", cfg.DataDir, len(cfg.SecretFiles), timerLine, leaveout.MarkerName, settingsFile); err != nil {
+	scrubLine := "scrub known key formats first"
+	switch n := len(cfg.SecretFiles); n {
+	case 0:
+	case 1:
+		scrubLine = "scrub known key formats and 1 secret file first"
+	default:
+		scrubLine = fmt.Sprintf("scrub known key formats and %d secret files first", n)
+	}
+	if _, err = fmt.Fprintf(out, "xs will:\n- copy sessions to %q (readable only by you) and build an index\n- %s (this still misses some secrets)\n- %s\n- send nothing over the network\nFolders containing a %s file are left out. To leave a folder out, stop here and run: xs leave-out DIR\nSettings file: %q\n", cfg.DataDir, scrubLine, timerLine, leaveout.MarkerName, settingsFile); err != nil {
 		return false, err
 	}
-	var line string
+	var lines *bufio.Reader
 	if in != nil {
-		if line, err = bufio.NewReader(in).ReadString('\n'); err != nil && !errors.Is(err, io.EOF) {
-			return false, err
+		var ok bool
+		if lines, ok = in.(*bufio.Reader); !ok {
+			lines = bufio.NewReader(in)
 		}
 	}
-	if line == "" {
-		_, err = fmt.Fprintln(out, "\nNothing was copied and no timer was installed. A person has to run xs setup in a terminal window of its own and type \"yes\" there; with ! in an AI session it does not work.")
+	yes, err := ask.YesNo(out, "Continue? [Y/n] ", lines, term)
+	if errors.Is(err, io.EOF) {
+		_, err = fmt.Fprintln(out, "\nNothing was copied and no timer was installed. A person has to run xs setup in a terminal window of its own and answer there; with ! in an AI session it does not work.")
 		return false, err
 	}
-	switch strings.TrimRight(line, "\r\n") {
-	case "y", "Y", "yes", "Yes":
-	default:
+	if err != nil {
+		return false, err
+	}
+	if !yes {
 		_, err = fmt.Fprintln(out, "Nothing was copied and no timer was installed.")
 		return false, err
 	}

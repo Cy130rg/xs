@@ -45,8 +45,11 @@ func Recent(ctx context.Context, io IO, args []string) int {
 	if err := f.Validate(); err != nil {
 		return fail(ExitUsage, "%v", err)
 	}
-	db, dataDir, f, markers, err := openIndex(ctx, f)
+	db, dataDir, f, markers, reported, err := openIndexOrSetup(ctx, io, f)
 	if err != nil {
+		if reported {
+			return ExitFail
+		}
 		return fail(ExitFail, "%v", err)
 	}
 	defer func() { _ = db.Close() }()
